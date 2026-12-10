@@ -1,5 +1,7 @@
+using EmailService.Application.Abstractions.EmailSending;
 using EmailService.Application.Abstractions.Messaging;
 using EmailService.Application.Abstractions.Persistence;
+using EmailService.Infrastructure.EmailSending;
 using EmailService.Infrastructure.Messaging;
 using EmailService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -45,7 +47,13 @@ public static class DependencyInjection
         services.AddSingleton<IMessagePublisher, RabbitMqMessagePublisher>();
         services.AddScoped<IOutboxStore, OutboxStore>();
 
-        // SMTP será registrado aqui (Etapa 6).
+        services.AddSingleton<RabbitMqEmailConsumer>();
+
+        // Envio de e-mail. Nesta etapa só existe o provedor simulado; o SMTP real entra na Etapa 6.
+        services.AddSingleton(
+            configuration.GetSection(FakeEmailSenderOptions.SectionName).Get<FakeEmailSenderOptions>()
+            ?? new FakeEmailSenderOptions());
+        services.AddSingleton<IEmailSender, FakeEmailSender>();
         return services;
     }
 }

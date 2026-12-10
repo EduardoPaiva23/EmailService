@@ -1218,6 +1218,66 @@ Testes:
 Entrega: fluxo de ponta a ponta `POST` → Outbox → RabbitMQ → Worker →
 `Sent`, usando o sender fake.
 
+Decisões tomadas na implementação:
+
+-   **Separação de camadas:** a decisão sobre o e-mail fica no
+    `ProcessEmailHandler` (Application), que devolve `Sent`, `Failed`,
+    `Skipped` ou `NotFound`. O `RabbitMqEmailConsumer` (Infrastructure)
+    só traduz esse resultado em ACK, Reject ou Nack. O
+    `EmailConsumerService` (Worker) liga o consumidor ao ciclo de vida
+    do host e tenta de novo a cada 5 s se o broker estiver fora na
+    subida.
+-   **Destino da mensagem:**
+
+    | Situação | Ação |
+    |---|---|
+    | `Sent`, `Failed`, `Skipped` | ACK (o resultado está no banco) |
+    | `NotFound` ou JSON inválido | `BasicReject` sem requeue → `email.dlq` |
+    | Exceção (banco ou rede fora) | `BasicNack` com requeue; após `x-delivery-limit` entregas, vai para a DLQ |
+    | Worker desligando | sem ACK: ao fechar o canal, a mensagem volta para a fila |
+
+-   **Idempotência em duas camadas:** (1) só e-mails `Pending` são
+    processados; (2) a transição `Pending -> Processing` é gravada antes
+    do envio e protegida pelo `RowVersion`. Se duas entregas da mesma
+    mensagem chegam juntas, só uma grava; a outra recebe
+    `ConcurrencyConflictException` e descarta sem enviar.
+-   **Duas gravações por envio:** a primeira grava `Processing`, o
+    `LockedUntil` e a tentativa aberta em `EmailAttempts`; a segunda
+    grava o resultado. Se o Worker cair entre as duas, o e-mail fica em
+    `Processing` com o lease vencido, e o job de recuperação (Etapa 7)
+    o devolve para `Pending`.
+-   **Resultado classificado:** `IEmailSender` não lança exceção para
+    falhas de envio; devolve `Success`, `TransientError`,
+    `PermanentError` ou `Ambiguous`. Exceção inesperada do sender é
+    tratada como `Ambiguous` (não se sabe se o provedor aceitou). Nesta
+    etapa todos os erros marcam `Failed`; a Etapa 7 usa a classificação
+    para decidir o retry.
+-   **Concorrência:** `PrefetchCount` (padrão 10) limita as mensagens
+    entregues e sem ACK; `ConsumerConcurrency` (padrão 4) limita quantas
+    são processadas ao mesmo tempo (`consumerDispatchConcurrency` do
+    canal). Cada mensagem tem seu próprio escopo de DI, porque o
+    `DbContext` não é thread-safe.
+-   **Desligamento gracioso:** `BasicCancel`, espera as mensagens em
+    andamento até o `ShutdownTimeout` do host (30 s) e só então fecha o
+    canal. Estourado o prazo, os envios são cancelados e as mensagens
+    voltam para a fila.
+-   **`FakeEmailSender`:** o resultado depende do início do
+    destinatário: `fail-permanent...` (550), `fail-transient...` (451),
+    `fail-ambiguous...` (ambíguo); qualquer outro é sucesso. A latência
+    simulada é configurável em `FakeEmailSender:Delay`.
+-   **Logs:** o consumidor abre um escopo com `CorrelationId` (da
+    propriedade AMQP `correlation_id`), `MessageId` e `EmailId`. Com
+    `Enrich.FromLogContext`, todos os logs da mensagem, inclusive os do
+    handler, saem com o mesmo `CorrelationId` da requisição na API.
+-   **Melhoria pendente (Etapa 7):** com o banco fora, o Nack com
+    requeue reentrega imediatamente e a mensagem pode chegar à DLQ em
+    poucos segundos. Avaliar um atraso antes do Nack ou uma fila de
+    espera.
+
+Configuração do Worker: seções `EmailProcessing`, `FakeEmailSender` e
+os novos campos `PrefetchCount` e `ConsumerConcurrency` em `RabbitMq`
+no `appsettings.json`.
+
 ### Etapa 6 --- Envio SMTP real (MVP)
 
 Itens:
@@ -1335,11 +1395,11 @@ picos estimados, e os parâmetros calibrados documentados.
 
 ## 12. Próxima atividade
 
-Etapas 1 a 4 concluídas. Próxima: Etapa 5, Worker com sender fake.
+Etapas 1 a 5 concluídas: o fluxo `POST` → Outbox → RabbitMQ → Worker →
+`Sent` funciona de ponta a ponta com o sender simulado.
 
-A próxima entrega funcional será o fluxo de ponta a ponta `POST` →
-Outbox → RabbitMQ → Worker → `Sent`, usando um sender simulado. Depois
-vem o envio SMTP real (Etapa 6, MVP).
+Próxima: Etapa 6, envio SMTP real (MVP), com o Mailpit do
+docker-compose como servidor SMTP local.
 
 ------------------------------------------------------------------------
 
