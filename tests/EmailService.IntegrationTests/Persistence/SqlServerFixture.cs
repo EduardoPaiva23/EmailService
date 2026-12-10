@@ -56,15 +56,19 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
     public AsyncServiceScope CreateScope() => _provider.CreateAsyncScope();
 
-    public static ServiceProvider BuildProvider(IDictionary<string, string?> settings)
+    public static ServiceProvider BuildProvider(
+        IDictionary<string, string?> settings,
+        Action<IServiceCollection>? configureServices = null)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
 
-        return new ServiceCollection()
+        var services = new ServiceCollection()
             .AddLogging()
             .AddApplication()
-            .AddInfrastructure(configuration)
-            .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+            .AddInfrastructure(configuration);
+        configureServices?.Invoke(services);
+
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
     /// <summary>Cria um ApiClient com uma API key conhecida, para chamar a API.</summary>

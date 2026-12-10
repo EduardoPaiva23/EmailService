@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\EmailService.Application\EmailService.Application.csproj" />
     <ProjectReference Include="..\..\src\EmailService.Domain\EmailService.Domain.csproj" />
+    <ProjectReference Include="..\..\src\EmailService.Infrastructure\EmailService.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>

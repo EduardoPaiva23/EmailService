@@ -17,6 +17,15 @@ public sealed class RabbitMqOptions
     /// <summary>Entregas máximas de uma mensagem na email.send antes de ir para a DLQ.</summary>
     public int DeliveryLimit { get; init; } = 5;
 
+    /// <summary>
+    /// Prefetch (QoS): quantas mensagens o broker entrega ao consumidor sem ACK.
+    /// É o "buffer" local; precisa ser maior ou igual a <see cref="ConsumerConcurrency"/>.
+    /// </summary>
+    public ushort PrefetchCount { get; init; } = 10;
+
+    /// <summary>Quantas mensagens o consumidor processa ao mesmo tempo.</summary>
+    public ushort ConsumerConcurrency { get; init; } = 4;
+
     /// <summary>Quanto esperar ao abrir a conexão antes de desistir.</summary>
     public TimeSpan ConnectionTimeout { get; init; } = TimeSpan.FromSeconds(10);
 }

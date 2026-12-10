@@ -1,6 +1,7 @@
 using EmailService.Application.Messaging;
 using EmailService.Application.Security;
 using EmailService.Application.UseCases.GetEmailStatus;
+using EmailService.Application.UseCases.ProcessEmail;
 using EmailService.Application.UseCases.SendEmail;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,9 @@ public static class DependencyInjection
 
         services.TryAddSingleton(new OutboxDispatcherOptions());
         services.AddScoped<OutboxDispatcher>();
+
+        services.TryAddSingleton(new EmailProcessingOptions());
+        services.AddScoped<ProcessEmailHandler>();
 
         return services;
     }

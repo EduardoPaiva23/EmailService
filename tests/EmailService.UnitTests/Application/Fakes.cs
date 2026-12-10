@@ -22,6 +22,9 @@ internal sealed class InMemoryStore : IEmailRepository, IOutboxRepository, IIdem
     /// <summary>Executado uma vez no início do próximo save; simula uma requisição concorrente.</summary>
     public Action? BeforeNextSave { get; set; }
 
+    /// <summary>Exceção lançada pelo próximo save (ex.: conflito de RowVersion simulado).</summary>
+    public Exception? ThrowOnNextSave { get; set; }
+
     private readonly List<Email> _newEmails = [];
     private readonly List<EmailAttempt> _newAttempts = [];
     private readonly List<OutboxMessage> _newOutbox = [];
@@ -53,6 +56,10 @@ internal sealed class InMemoryStore : IEmailRepository, IOutboxRepository, IIdem
 
         try
         {
+            var toThrow = ThrowOnNextSave;
+            ThrowOnNextSave = null;
+            if (toThrow is not null) throw toThrow;
+
             // Mesma regra da PK (ClientId, Key) no banco.
             if (_newKeys.Any(n => Keys.Any(k => k.ClientId == n.ClientId && k.Key == n.Key)))
                 throw new DuplicateKeyException("Chave duplicada (simulada).", new InvalidOperationException());
