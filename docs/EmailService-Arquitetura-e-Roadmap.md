@@ -1135,6 +1135,62 @@ Entrega: um `POST` na API resulta em mensagem na fila `email.send`
 (visível no painel do RabbitMQ), sem perda mesmo com o broker
 indisponível temporariamente.
 
+Decisões tomadas na implementação:
+
+-   **Separação de camadas:** a lógica do Dispatcher
+    (`OutboxDispatcher`) fica na Application. SQL e RabbitMQ ficam atrás
+    de `IOutboxStore` e `IMessagePublisher`, na Infrastructure.
+-   **Reivindicação:** um único comando
+    `WITH batch AS (SELECT TOP (@n) ... WITH (ROWLOCK, UPDLOCK, READPAST) ORDER BY AvailableAt) UPDATE batch ... OUTPUT inserted.*`.
+    `READPAST` faz instâncias concorrentes pegarem lotes diferentes sem
+    esperar uma pela outra.
+-   **Marcação condicionada ao lease:** `PublishedAt` só é gravado se
+    `LockedBy` ainda for a instância. A entrega é **at-least-once**: se a
+    instância cair entre o ack do broker e a marcação, o evento é
+    publicado de novo, e o consumidor (Etapa 5) precisa ser idempotente.
+-   **Falha de publicação:** incrementa `PublishAttempts`, grava
+    `LastError` e libera o lease. Uma falha não interrompe o lote.
+-   **Publicação:** um evento por vez, esperando o confirm. A
+    paralelização fica para a calibração da Etapa 10.
+-   **`mandatory: true`:** sem isso, uma mensagem sem fila de destino
+    seria confirmada (ack) e descartada pelo broker. Com ele, vira
+    `PublishReturnException` e o evento continua pendente. Há um teste
+    cobrindo isso.
+-   **Uma conexão por processo, com recuperação automática:** se o
+    broker estava fora na primeira tentativa, uma nova conexão é criada
+    na próxima publicação. O canal de publicação é recriado quando
+    fecha.
+-   **`email.dlx` do tipo fanout:** mensagens mortas chegam com a routing
+    key original. Com fanout, a DLQ recebe todas sem mapear cada routing
+    key.
+-   **Metadados da mensagem:**
+    -   `MessageId` = id do `OutboxMessage`;
+    -   `CorrelationId` = propriedade AMQP padrão `correlation_id`;
+    -   `Type`, `ContentType = application/json` e persistente
+        (`delivery_mode = 2`).
+-   **Melhoria pendente (Etapa 7):** com o broker fora, o Dispatcher
+    tenta a cada `PollInterval` (1 s) e `PublishAttempts` cresce rápido.
+    Adicionar backoff exponencial quando todo o lote falhar.
+
+Configuração do Worker: seções `RabbitMq` e `OutboxDispatcher` no
+`appsettings.json`. O usuário e a senha do RabbitMQ ficam em User
+Secrets:
+
+``` powershell
+dotnet user-secrets set "RabbitMq:UserName" "<RABBITMQ_USER do .env>" --project src/EmailService.Worker
+dotnet user-secrets set "RabbitMq:Password" "<RABBITMQ_PASSWORD do .env>" --project src/EmailService.Worker
+```
+
+Como inspecionar as filas:
+
+-   Painel: http://localhost:15672 (usuário e senha do `.env`), abas
+    *Queues and Streams* e *Exchanges*. Para ver o conteúdo, entre na
+    fila e use *Get messages* com *Nack message requeue true*: a
+    mensagem é lida e devolvida à fila.
+-   Linha de comando:
+    `docker exec email-rabbitmq rabbitmqctl list_queues name type messages consumers`.
+    As estatísticas atualizam a cada poucos segundos.
+
 ### Etapa 5 --- Worker com sender fake
 
 Itens:
@@ -1267,15 +1323,23 @@ picos estimados, e os parâmetros calibrados documentados.
 -   Webhooks/eventos do provedor para entrega, rejeição e bounce.
 -   Templates de e-mail.
 -   Múltiplos provedores com failover.
+-   Endurecimento das API keys. Hoje o prefixo (`KeyPrefix`) são os 12
+    primeiros caracteres da própria chave, gravados em texto puro, o
+    que vaza parte do segredo e pode gerar colisão no índice único se
+    as chaves tiverem um prefixo fixo. Migrar para o formato
+    `<id público>.<segredo>`: o id público localiza o `ApiClient` e só o
+    hash do segredo é comparado. Exige ajustes em `ApiKeyHasher`, no
+    mapeamento do `ApiClient`, no seed e uma migration. Itens
+    relacionados: cache curto da consulta por chave, `LastUsedAt`,
+    expiração e rotação de chaves, e rate limiting por `client_id`.
 
 ## 12. Próxima atividade
 
-Etapas 1 a 3 concluídas. Próxima: Etapa 4, Mensageria.
+Etapas 1 a 4 concluídas. Próxima: Etapa 5, Worker com sender fake.
 
-A próxima entrega funcional será um `POST` na API resultando em mensagem
-na fila `email.send`, publicada pelo Outbox Dispatcher sem perda mesmo
-com o broker indisponível. Depois vêm o Worker (Etapa 5) e o envio SMTP
-real (Etapa 6, MVP).
+A próxima entrega funcional será o fluxo de ponta a ponta `POST` →
+Outbox → RabbitMQ → Worker → `Sent`, usando um sender simulado. Depois
+vem o envio SMTP real (Etapa 6, MVP).
 
 ------------------------------------------------------------------------
 

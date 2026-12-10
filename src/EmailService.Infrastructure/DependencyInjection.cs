@@ -1,4 +1,6 @@
+using EmailService.Application.Abstractions.Messaging;
 using EmailService.Application.Abstractions.Persistence;
+using EmailService.Infrastructure.Messaging;
 using EmailService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -36,7 +38,14 @@ public static class DependencyInjection
         services.AddSingleton(new DevelopmentSeedOptions(seedSection["ApiKey"], seedSection["ClientName"]));
         services.AddScoped<DevelopmentDataSeeder>();
 
-        // RabbitMQ e SMTP serão registrados aqui (Etapas 4 e 6).
+        // Mensageria. Conexão e publicador são singletons: uma conexão TCP por processo.
+        services.AddSingleton(
+            configuration.GetSection(RabbitMqOptions.SectionName).Get<RabbitMqOptions>() ?? new RabbitMqOptions());
+        services.AddSingleton<RabbitMqConnectionProvider>();
+        services.AddSingleton<IMessagePublisher, RabbitMqMessagePublisher>();
+        services.AddScoped<IOutboxStore, OutboxStore>();
+
+        // SMTP será registrado aqui (Etapa 6).
         return services;
     }
 }

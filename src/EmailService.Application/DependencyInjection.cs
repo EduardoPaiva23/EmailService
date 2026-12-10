@@ -1,3 +1,4 @@
+using EmailService.Application.Messaging;
 using EmailService.Application.Security;
 using EmailService.Application.UseCases.GetEmailStatus;
 using EmailService.Application.UseCases.SendEmail;
@@ -19,6 +20,9 @@ public static class DependencyInjection
         services.AddScoped<GetEmailStatusHandler>();
         services.AddScoped<ApiKeyAuthenticator>();
         services.AddValidatorsFromAssemblyContaining<SendEmailCommandValidator>(ServiceLifetime.Singleton);
+
+        services.TryAddSingleton(new OutboxDispatcherOptions());
+        services.AddScoped<OutboxDispatcher>();
 
         return services;
     }

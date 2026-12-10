@@ -1,0 +1,103 @@
+using System.Text.Json;
+using EmailService.Application.Abstractions.Messaging;
+using EmailService.Domain.Entities;
+using Microsoft.Extensions.Logging;
+
+namespace EmailService.Application.Messaging;
+
+public sealed class OutboxDispatcherOptions
+{
+    public const string SectionName = "OutboxDispatcher";
+
+    /// <summary>Eventos reivindicados por varredura.</summary>
+    public int BatchSize { get; init; } = 100;
+
+    /// <summary>Intervalo entre varreduras quando não há eventos pendentes.</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Validade do lease. Deve ser bem maior que o tempo para publicar um lote:
+    /// se vencer no meio, outra instância pode publicar o mesmo evento de novo.
+    /// </summary>
+    public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Identifica esta instância em OutboxMessages.LockedBy.</summary>
+    public string InstanceId { get; init; } =
+        $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid().ToString("N")[..8]}";
+}
+
+/// <summary>
+/// Publica no broker os eventos pendentes da Outbox. Entrega at-least-once:
+/// um evento pode ser publicado mais de uma vez (ex.: a instância cai entre
+/// o ack do broker e a marcação PublishedAt), por isso o consumidor precisa
+/// ser idempotente.
+/// </summary>
+public sealed class OutboxDispatcher(
+    IOutboxStore store,
+    IMessagePublisher publisher,
+    TimeProvider timeProvider,
+    OutboxDispatcherOptions options,
+    ILogger<OutboxDispatcher> logger)
+{
+    /// <summary>Executa uma varredura.</summary>
+    /// <returns>Quantos eventos foram publicados.</returns>
+    public async Task<int> DispatchBatchAsync(CancellationToken cancellationToken = default)
+    {
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var batch = await store.ClaimBatchAsync(
+            options.InstanceId, options.BatchSize, now, now + options.LeaseDuration, cancellationToken);
+
+        var published = 0;
+        foreach (var message in batch)
+        {
+            if (await TryPublishAsync(message, cancellationToken))
+                published++;
+        }
+        return published;
+    }
+
+    private async Task<bool> TryPublishAsync(OutboxMessage message, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await publisher.PublishAsync(
+                new OutgoingMessage(message.Id, message.Type, message.Payload, ReadCorrelationId(message.Payload)),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Segue para o próximo: o evento volta a ficar disponível na próxima varredura.
+            logger.LogWarning(ex, "Falha ao publicar o evento {OutboxMessageId} ({Type}).", message.Id, message.Type);
+            await store.MarkFailedAsync(message.Id, options.InstanceId, ex.Message, cancellationToken);
+            return false;
+        }
+
+        var marked = await store.MarkPublishedAsync(
+            message.Id, options.InstanceId, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+        if (!marked)
+        {
+            // O lease venceu e outra instância reivindicou o evento: ele pode ser publicado de novo.
+            logger.LogWarning(
+                "Evento {OutboxMessageId} publicado, mas o lease foi perdido antes de marcá-lo.", message.Id);
+        }
+        return true;
+    }
+
+    /// <summary>Lê "correlationId" do payload JSON, se existir.</summary>
+    private static Guid? ReadCorrelationId(string payload)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(payload);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                   && json.RootElement.TryGetProperty("correlationId", out var value)
+                   && value.TryGetGuid(out var id)
+                ? id
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
