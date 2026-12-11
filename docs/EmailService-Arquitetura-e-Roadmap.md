@@ -1299,6 +1299,67 @@ Testes:
 Entrega: e-mail solicitado pela API aparece no Mailpit, com status
 `Sent` e `ProviderMessageId` gravados. **Este é o MVP funcional.**
 
+Decisões tomadas na implementação:
+
+-   **Escolha do provedor:** `EmailSending:Provider` = `Smtp` (padrão)
+    ou `Fake`. O `ProcessEmailHandler` não mudou: só o registro de
+    `IEmailSender` na DI.
+-   **MailKit 5.1:** `SendAsync` devolve `SendResult` (com
+    `ResponseText`; o código SMTP vem de `SmtpSendResult`). O envio usa
+    `SmtpSendRequest` para acompanhar o progresso do conteúdo.
+-   **Mensagem MIME (`MimeMessageFactory`):** e-mail HTML vai como
+    `multipart/alternative`, com a versão texto gerada pelo
+    `HtmlToText` do MimeKit. O destinatário precisa ser exatamente um
+    endereço com `@`; caso contrário, `PermanentError` sem abrir
+    conexão.
+-   **Message-Id determinístico:** `<{emailId}@{domínio do remetente}>`.
+    Um reenvio do mesmo e-mail tem o mesmo Message-Id, o que ajuda
+    servidores e clientes a reconhecer a duplicata.
+-   **`ProviderMessageId`:** o id de "queued as X" da resposta ao fim do
+    `DATA` (Postfix, Mailpit e outros); sem ele, o Message-Id gerado.
+    Limitado a 256 caracteres (tamanho da coluna).
+-   **Classificação (`SmtpErrorClassifier`):**
+
+    | Situação | Resultado |
+    |---|---|
+    | Servidor respondeu `4xx` | Temporário |
+    | Servidor respondeu `5xx` | Permanente |
+    | Falha de autenticação ou TLS | Temporário (problema de configuração, não do e-mail) |
+    | Rede, timeout ou protocolo **antes** do fim do conteúdo | Temporário |
+    | Rede, timeout ou protocolo **depois** do fim do conteúdo | Ambíguo |
+
+    "Fim do conteúdo" vem do `ITransferProgress`: todos os bytes do
+    `DATA` transmitidos. Sem o tamanho total, qualquer byte já
+    transmitido conta como ambíguo (preferir duplicar a perder).
+-   **Pool de conexões (`SmtpConnectionPool`):** até `MaxConnections`
+    (4, alinhado com `ConsumerConcurrency`) conexões abertas e
+    autenticadas. Cada envio pega uma emprestada e devolve. A conexão
+    é descartada após qualquer erro, após `MaxMessagesPerConnection`
+    (100) envios ou se ficou ociosa mais que `ConnectionIdleTimeout`
+    (30 s). `ReuseConnections: false` desliga o reaproveitamento.
+-   **TLS seguro por padrão:** `Smtp:Security` = `StartTls` no
+    `appsettings.json`. Só o `appsettings.Development.json` usa `None`,
+    porque o Mailpit local não tem TLS.
+-   **Testes com Mailpit:** imagem fixada em `axllent/mailpit:v1.34.0`,
+    com o modo chaos (`MP_ENABLE_CHAOS`) para o servidor responder
+    `550` ou `451` de verdade.
+-   **Limitação conhecida:** o caso ambíguo (conexão perdida depois do
+    conteúdo) é coberto só por teste unitário do classificador;
+    reproduzi-lo contra um servidor real exigiria um proxy que derruba
+    a conexão no momento certo.
+
+Configuração do Worker: seções `EmailSending` e `Smtp` no
+`appsettings.json`; host, porta e TLS do Mailpit no
+`appsettings.Development.json`. Para um provedor real, as credenciais
+ficam em User Secrets ou variáveis de ambiente:
+
+``` powershell
+dotnet user-secrets set "Smtp:UserName" "<usuário>" --project src/EmailService.Worker
+dotnet user-secrets set "Smtp:Password" "<senha>" --project src/EmailService.Worker
+```
+
+Para voltar ao sender simulado: `EmailSending:Provider` = `Fake`.
+
 ### Etapa 7 --- Resiliência
 
 Itens:
@@ -1395,11 +1456,13 @@ picos estimados, e os parâmetros calibrados documentados.
 
 ## 12. Próxima atividade
 
-Etapas 1 a 5 concluídas: o fluxo `POST` → Outbox → RabbitMQ → Worker →
-`Sent` funciona de ponta a ponta com o sender simulado.
+Etapas 1 a 6 concluídas. **MVP funcional:** o fluxo `POST` → Outbox →
+RabbitMQ → Worker → SMTP → `Sent` funciona de ponta a ponta, com o
+e-mail visível no Mailpit.
 
-Próxima: Etapa 6, envio SMTP real (MVP), com o Mailpit do
-docker-compose como servidor SMTP local.
+Próxima: Etapa 7, resiliência. Retry com backoff usando a
+classificação de erros, recuperação de e-mails presos em `Processing`
+e circuit breaker para o SMTP.
 
 ------------------------------------------------------------------------
 

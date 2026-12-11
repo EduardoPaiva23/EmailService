@@ -49,11 +49,37 @@ public static class DependencyInjection
 
         services.AddSingleton<RabbitMqEmailConsumer>();
 
-        // Envio de e-mail. Nesta etapa só existe o provedor simulado; o SMTP real entra na Etapa 6.
-        services.AddSingleton(
-            configuration.GetSection(FakeEmailSenderOptions.SectionName).Get<FakeEmailSenderOptions>()
-            ?? new FakeEmailSenderOptions());
-        services.AddSingleton<IEmailSender, FakeEmailSender>();
+        AddEmailSending(services, configuration);
         return services;
+    }
+
+    /// <summary>
+    /// Escolhe o IEmailSender por <c>EmailSending:Provider</c>: <c>Smtp</c> (padrão)
+    /// ou <c>Fake</c> (simulado, para demonstrações e testes).
+    /// </summary>
+    private static void AddEmailSending(IServiceCollection services, IConfiguration configuration)
+    {
+        var provider = configuration[$"{EmailSendingProviders.SectionName}:Provider"] ?? EmailSendingProviders.Smtp;
+
+        if (provider.Equals(EmailSendingProviders.Smtp, StringComparison.OrdinalIgnoreCase))
+        {
+            services.AddSingleton(
+                configuration.GetSection(SmtpOptions.SectionName).Get<SmtpOptions>() ?? new SmtpOptions());
+            services.AddSingleton<SmtpConnectionPool>();
+            services.AddSingleton<IEmailSender, SmtpEmailSender>();
+        }
+        else if (provider.Equals(EmailSendingProviders.Fake, StringComparison.OrdinalIgnoreCase))
+        {
+            services.AddSingleton(
+                configuration.GetSection(FakeEmailSenderOptions.SectionName).Get<FakeEmailSenderOptions>()
+                ?? new FakeEmailSenderOptions());
+            services.AddSingleton<IEmailSender, FakeEmailSender>();
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                $"{EmailSendingProviders.SectionName}:Provider '{provider}' inválido. Use " +
+                $"'{EmailSendingProviders.Smtp}' ou '{EmailSendingProviders.Fake}'.");
+        }
     }
 }
