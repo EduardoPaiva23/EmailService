@@ -36,6 +36,20 @@ internal sealed class InMemoryStore : IEmailRepository, IOutboxRepository, IIdem
     Task<Email?> IEmailRepository.GetByIdAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(Emails.SingleOrDefault(e => e.Id == id));
 
+    Task<IReadOnlyList<Guid>> IEmailRepository.GetAbandonedIdsAsync(DateTime now, int maxCount, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<Guid>>(Emails
+            .Where(e => e.Status == EmailService.Domain.Enums.EmailStatus.Processing && e.LockedUntil < now)
+            .OrderBy(e => e.LockedUntil)
+            .Select(e => e.Id)
+            .Take(maxCount)
+            .ToList());
+
+    Task<EmailAttempt?> IEmailRepository.GetOpenAttemptAsync(Guid emailId, CancellationToken ct) =>
+        Task.FromResult(Attempts
+            .Where(a => a.EmailId == emailId && a.FinishedAt == null)
+            .OrderByDescending(a => a.AttemptNumber)
+            .FirstOrDefault());
+
     void IOutboxRepository.Add(OutboxMessage message) => _newOutbox.Add(message);
 
     void IIdempotencyKeyRepository.Add(IdempotencyKey key) => _newKeys.Add(key);

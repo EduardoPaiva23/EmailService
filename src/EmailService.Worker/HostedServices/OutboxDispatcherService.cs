@@ -16,18 +16,20 @@ public sealed class OutboxDispatcherService(
             "Outbox Dispatcher iniciado (instância {InstanceId}, lote {BatchSize}, intervalo {PollInterval}).",
             options.InstanceId, options.BatchSize, options.PollInterval);
 
+        var consecutiveFailedScans = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
-            var published = 0;
+            var result = default(OutboxDispatchResult);
             try
             {
                 // DbContext é scoped: um escopo novo por varredura, nunca um para a vida toda do processo.
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var dispatcher = scope.ServiceProvider.GetRequiredService<OutboxDispatcher>();
-                published = await dispatcher.DispatchBatchAsync(stoppingToken);
+                result = await dispatcher.DispatchBatchAsync(stoppingToken);
 
-                if (published > 0)
-                    logger.LogInformation("{Count} evento(s) publicados.", published);
+                if (result.Published > 0)
+                    logger.LogInformation("{Count} evento(s) publicados.", result.Published);
+                consecutiveFailedScans = result.AllFailed ? consecutiveFailedScans + 1 : 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -35,14 +37,19 @@ public sealed class OutboxDispatcherService(
             }
             catch (Exception ex)
             {
-                // Ex.: banco indisponível. O loop não pode morrer: tenta de novo no próximo ciclo.
+                // Ex.: banco indisponível. O loop não pode morrer: tenta de novo, com backoff.
+                consecutiveFailedScans++;
                 logger.LogError(ex, "Falha na varredura da Outbox.");
             }
 
-            // Lote cheio: provavelmente há mais pendentes, segue sem esperar.
-            if (published < options.BatchSize)
+            var delay = OutboxDispatcher.DelayBeforeNextScan(result, consecutiveFailedScans, options);
+            if (consecutiveFailedScans > 0)
+                logger.LogWarning("{Failures} varredura(s) seguidas sem publicar; próxima em {Delay}.",
+                    consecutiveFailedScans, delay);
+
+            if (delay > TimeSpan.Zero)
             {
-                try { await Task.Delay(options.PollInterval, stoppingToken); }
+                try { await Task.Delay(delay, stoppingToken); }
                 catch (OperationCanceledException) { break; }
             }
         }

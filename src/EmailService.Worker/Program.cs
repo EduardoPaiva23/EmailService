@@ -1,6 +1,8 @@
 using EmailService.Application;
 using EmailService.Application.Messaging;
+using EmailService.Application.UseCases.DataRetention;
 using EmailService.Application.UseCases.ProcessEmail;
+using EmailService.Application.UseCases.RecoverAbandonedEmails;
 using EmailService.Infrastructure;
 using EmailService.Worker.HostedServices;
 using Serilog;
@@ -16,13 +18,12 @@ builder.Services.AddSerilog((services, logger) => logger
     .WriteTo.Console(outputTemplate:
         "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}"));
 
-// Registrados antes de AddApplication, que só usa o padrão se nada foi configurado.
-builder.Services.AddSingleton(
-    builder.Configuration.GetSection(OutboxDispatcherOptions.SectionName).Get<OutboxDispatcherOptions>()
-    ?? new OutboxDispatcherOptions());
-builder.Services.AddSingleton(
-    builder.Configuration.GetSection(EmailProcessingOptions.SectionName).Get<EmailProcessingOptions>()
-    ?? new EmailProcessingOptions());
+// Registradas antes de AddApplication, que só usa o padrão se nada foi configurado.
+AddOptions<OutboxDispatcherOptions>(OutboxDispatcherOptions.SectionName);
+AddOptions<EmailProcessingOptions>(EmailProcessingOptions.SectionName);
+AddOptions<RetryOptions>(RetryOptions.SectionName);
+AddOptions<RecoveryOptions>(RecoveryOptions.SectionName);
+AddOptions<DataRetentionOptions>(DataRetentionOptions.SectionName);
 
 builder.Services
     .AddApplication()
@@ -30,10 +31,14 @@ builder.Services
 
 builder.Services.AddHostedService<OutboxDispatcherService>();
 builder.Services.AddHostedService<EmailConsumerService>();
-// Jobs de recuperação e limpeza (Etapa 7) entram aqui.
+builder.Services.AddHostedService<AbandonedEmailRecoveryService>();
+builder.Services.AddHostedService<DataRetentionService>();
 
 // Tempo para os envios em andamento terminarem no desligamento (padrão do .NET: 30 s).
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
 
 var host = builder.Build();
 host.Run();
+
+void AddOptions<T>(string sectionName) where T : class, new() =>
+    builder.Services.AddSingleton(builder.Configuration.GetSection(sectionName).Get<T>() ?? new T());

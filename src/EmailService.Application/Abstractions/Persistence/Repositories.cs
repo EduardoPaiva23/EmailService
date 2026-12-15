@@ -10,6 +10,12 @@ public interface IEmailRepository
     void Add(Email email);
     void AddAttempt(EmailAttempt attempt);
     Task<Email?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Ids de e-mails em Processing com o lease vencido, os mais antigos primeiro.</summary>
+    Task<IReadOnlyList<Guid>> GetAbandonedIdsAsync(DateTime now, int maxCount, CancellationToken cancellationToken = default);
+
+    /// <summary>Tentativa ainda sem resultado (FinishedAt nulo), com rastreamento para ser finalizada.</summary>
+    Task<EmailAttempt?> GetOpenAttemptAsync(Guid emailId, CancellationToken cancellationToken = default);
 }
 
 public interface IOutboxRepository

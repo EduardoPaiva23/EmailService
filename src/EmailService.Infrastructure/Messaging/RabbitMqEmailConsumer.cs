@@ -149,9 +149,18 @@ public sealed class RabbitMqEmailConsumer(
         catch (Exception ex)
         {
             // Falha de infraestrutura (banco, rede). Devolve para a fila; após
-            // x-delivery-limit entregas, o broker manda para a DLQ.
-            logger.LogError(ex, "Falha ao processar a mensagem; devolvida para a fila (redelivered={Redelivered}).",
-                delivery.Redelivered);
+            // x-delivery-limit entregas, o broker manda para a DLQ. A espera antes
+            // do Nack evita gastar as entregas em segundos enquanto o banco volta.
+            logger.LogError(ex, "Falha ao processar a mensagem; devolvida à fila em {Delay} (redelivered={Redelivered}).",
+                options.RequeueDelay, delivery.Redelivered);
+            try
+            {
+                await Task.Delay(options.RequeueDelay, _abort.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return; // desligamento forçado: sem ACK, a mensagem volta para a fila de qualquer forma
+            }
             await TryAsync(() => channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true));
             return;
         }

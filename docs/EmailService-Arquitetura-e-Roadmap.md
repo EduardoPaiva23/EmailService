@@ -1384,6 +1384,70 @@ Testes:
 
 Entrega: cenários de falha acima demonstrados por testes automatizados.
 
+Decisões tomadas na implementação:
+
+-   **Retry no `ProcessEmailHandler`:** erro temporário (e ambíguo, se
+    `Retry:AmbiguousResult` = `Retry`, o padrão) com tentativas
+    restantes volta o e-mail para `Pending` e grava, na mesma
+    transação, um novo evento na Outbox com `AvailableAt` no futuro
+    (`SendEmailMessage.ToOutbox`). Erro permanente ou última tentativa:
+    `Failed`.
+-   **Backoff (`RetryBackoff`):** `BaseDelay × 2^(n-1)`, limitado a
+    `MaxDelay` (30 s, 1 min, 2 min… até 30 min), sorteado entre 50% e
+    100% desse valor (jitter) para não sincronizar os retries.
+-   **Circuit breaker (`ResilientEmailSender`, Polly 8):** decorador do
+    sender real, que fica registrado como *keyed service*. Conta como
+    falha só `TransientError` e `Ambiguous`; erro permanente é culpa do
+    e-mail. Abre com 50% de falhas em 30 s (mínimo de 10 envios) e
+    fica aberto por 30 s.
+-   **Circuito aberto não consome tentativa:** o handler consulta
+    `IEmailSenderAvailability` antes de assumir o e-mail. Se o circuito
+    estiver aberto, chama `Email.Postpone` (continua `Pending`, sem
+    tocar em `Attempts`) e agenda novo evento para depois do bloqueio,
+    com 0% a 50% de espalhamento.
+-   **Prazo do bloqueio guardado à parte:** o Polly só passa para meio
+    aberto na próxima chamada, e com o circuito aberto ninguém chama.
+    O decorador guarda o fim do bloqueio no `OnOpened` e libera a
+    consulta quando ele vence. Sem isso os e-mails seriam adiados para
+    sempre (há teste de mutação comprovando).
+-   **Limitação aceita:** no meio aberto o Polly deixa passar um envio
+    de teste; envios concorrentes nesse instante recebem
+    `BrokenCircuitException`, tratada como temporária, e consomem uma
+    tentativa. Na demo, 2 de 12 e-mails usaram 3 tentativas por isso.
+-   **Rate limiting:** `TokenBucketRateLimiter` com
+    `MaxSendsPerSecond` (50) e fila de 100, fora do circuito (recusa
+    local não é falha do provedor). O limite é por instância; um limite
+    global entre instâncias fica para a Etapa 10.
+-   **Recuperação (`RecoverAbandonedEmailsHandler` +
+    `AbandonedEmailRecoveryService`, a cada 30 s):** busca os ids em
+    `Processing` com lease vencido (índice `IX_Emails_LockedUntil`) e
+    recupera cada um em um escopo próprio. Confere de novo o estado,
+    fecha a tentativa aberta como `Unknown` e reagenda pelo caminho do
+    retry (ou `Failed` na última tentativa). Conflito de `RowVersion`:
+    outra instância chegou antes, ignora.
+-   **Lease perdido durante o envio:** se a segunda gravação do handler
+    der conflito (a recuperação já reagendou), a mensagem recebe ACK
+    sem erro. Se o envio tinha dado certo, haverá uma duplicata; por
+    isso `LockDuration` (2 min) precisa cobrir com folga o envio.
+-   **Limpeza (`DataRetentionHandler` + `DataRetentionService`, a cada
+    1 h):** `ExecuteDeleteAsync` com `Take(1000)` (vira
+    `DELETE TOP (1000)`) em loop até um lote vir incompleto, com pausa
+    entre lotes. `EmailAttempts` e `IdempotencyKeys` do e-mail saem
+    pelo `ON DELETE CASCADE`. Migration `RetentionIndexes`:
+    `IX_Emails_CreatedAt` e `IX_OutboxMessages_PublishedAt` (filtrado).
+    Em produção, criar índices em tabelas grandes com `ONLINE = ON`
+    (Etapa 10).
+-   **Jobs periódicos:** base `PeriodicJobService` com `PeriodicTimer`;
+    uma execução com erro é registrada e o job segue no próximo ciclo.
+-   **Melhorias pendentes resolvidas:** o Dispatcher dobra a espera
+    (até `MaxFailureBackoff`, 30 s) enquanto lotes inteiros falham; o
+    consumidor espera `RequeueDelay` (5 s) antes do Nack com requeue.
+-   **Testes de cenário (`ResilienceScenarioTests`):** Dispatcher,
+    RabbitMQ, consumidor e SQL Server reais, com o provedor simulado:
+    retry pela Outbox até `Sent`; Worker morto no meio do envio,
+    recuperado e reenviado; provedor fora, circuito abre, nada se perde
+    e tudo é enviado quando volta.
+
 ### Etapa 8 --- Operação
 
 Itens:
@@ -1456,13 +1520,12 @@ picos estimados, e os parâmetros calibrados documentados.
 
 ## 12. Próxima atividade
 
-Etapas 1 a 6 concluídas. **MVP funcional:** o fluxo `POST` → Outbox →
-RabbitMQ → Worker → SMTP → `Sent` funciona de ponta a ponta, com o
-e-mail visível no Mailpit.
+Etapas 1 a 7 concluídas. O MVP (`POST` → Outbox → RabbitMQ → Worker →
+SMTP → `Sent`) agora resiste a falhas: retry com backoff, recuperação
+de envios abandonados, circuit breaker, rate limiting e limpeza de
+dados.
 
-Próxima: Etapa 7, resiliência. Retry com backoff usando a
-classificação de erros, recuperação de e-mails presos em `Processing`
-e circuit breaker para o SMTP.
+Próxima: Etapa 8, operação.
 
 ------------------------------------------------------------------------
 

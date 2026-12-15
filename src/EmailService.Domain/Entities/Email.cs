@@ -113,6 +113,22 @@ public sealed class Email
         LastError = error;
     }
 
+    /// <summary>
+    /// Pending continua Pending, com nova data: o envio não foi tentado
+    /// (ex.: circuito aberto). Não consome tentativa, porque a falha é do
+    /// provedor, não do e-mail.
+    /// </summary>
+    public void Postpone(DateTime now, DateTime nextAttemptAt, string reason)
+    {
+        EnsureStatus(EmailStatus.Pending, nameof(Postpone));
+        if (nextAttemptAt < now)
+            throw new DomainException("NextAttemptAt não pode estar no passado.");
+
+        NextAttemptAt = nextAttemptAt;
+        LastError = reason;
+        UpdatedAt = now;
+    }
+
     /// <summary>Processing -> Failed: erro permanente ou tentativas esgotadas.</summary>
     public void MarkFailed(DateTime now, string error)
     {

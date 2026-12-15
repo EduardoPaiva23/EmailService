@@ -15,8 +15,7 @@ public sealed class MailpitFixture : IAsyncLifetime
     private const int SmtpPort = 1025;
     private const int HttpPort = 8025;
 
-    private readonly IContainer _container = new ContainerBuilder()
-        .WithImage("axllent/mailpit:v1.34.0")
+    private readonly IContainer _container = new ContainerBuilder("axllent/mailpit:v1.34.0")
         .WithPortBinding(SmtpPort, assignRandomHostPort: true)
         .WithPortBinding(HttpPort, assignRandomHostPort: true)
         .WithEnvironment("MP_ENABLE_CHAOS", "true")
