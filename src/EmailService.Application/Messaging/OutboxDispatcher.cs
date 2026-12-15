@@ -24,6 +24,19 @@ public sealed class OutboxDispatcherOptions
     /// <summary>Identifica esta instância em OutboxMessages.LockedBy.</summary>
     public string InstanceId { get; init; } =
         $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid().ToString("N")[..8]}";
+
+    /// <summary>
+    /// Espera máxima entre varreduras quando todo o lote falha (ex.: broker fora).
+    /// A espera dobra a cada varredura sem sucesso, a partir de PollInterval.
+    /// </summary>
+    public TimeSpan MaxFailureBackoff { get; init; } = TimeSpan.FromSeconds(30);
+}
+
+/// <summary>Resultado de uma varredura: eventos reivindicados e quantos deles foram publicados.</summary>
+public readonly record struct OutboxDispatchResult(int Claimed, int Published)
+{
+    /// <summary>Havia eventos e nenhum foi publicado: provável indisponibilidade do broker.</summary>
+    public bool AllFailed => Claimed > 0 && Published == 0;
 }
 
 /// <summary>
@@ -40,8 +53,25 @@ public sealed class OutboxDispatcher(
     ILogger<OutboxDispatcher> logger)
 {
     /// <summary>Executa uma varredura.</summary>
-    /// <returns>Quantos eventos foram publicados.</returns>
-    public async Task<int> DispatchBatchAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Espera antes da próxima varredura. Lote cheio: nenhuma (há mais na fila).
+    /// Varreduras seguidas sem sucesso: dobra a partir de PollInterval, até
+    /// MaxFailureBackoff. Caso normal: PollInterval.
+    /// </summary>
+    public static TimeSpan DelayBeforeNextScan(
+        OutboxDispatchResult lastScan, int consecutiveFailedScans, OutboxDispatcherOptions options)
+    {
+        if (consecutiveFailedScans > 0)
+        {
+            var exponent = Math.Min(consecutiveFailedScans, 20);
+            var backoffMs = options.PollInterval.TotalMilliseconds * Math.Pow(2, exponent);
+            return TimeSpan.FromMilliseconds(Math.Min(backoffMs, options.MaxFailureBackoff.TotalMilliseconds));
+        }
+
+        return lastScan.Published >= options.BatchSize ? TimeSpan.Zero : options.PollInterval;
+    }
+
+    public async Task<OutboxDispatchResult> DispatchBatchAsync(CancellationToken cancellationToken = default)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var batch = await store.ClaimBatchAsync(
@@ -53,7 +83,7 @@ public sealed class OutboxDispatcher(
             if (await TryPublishAsync(message, cancellationToken))
                 published++;
         }
-        return published;
+        return new OutboxDispatchResult(batch.Count, published);
     }
 
     private async Task<bool> TryPublishAsync(OutboxMessage message, CancellationToken cancellationToken)

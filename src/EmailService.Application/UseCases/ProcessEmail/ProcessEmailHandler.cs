@@ -1,6 +1,7 @@
 using EmailService.Application.Abstractions.EmailSending;
 using EmailService.Application.Abstractions.Persistence;
 using EmailService.Application.Exceptions;
+using EmailService.Application.Messaging;
 using EmailService.Domain.Entities;
 using EmailService.Domain.Enums;
 using Microsoft.Extensions.Logging;
@@ -13,8 +14,8 @@ public sealed class EmailProcessingOptions
 
     /// <summary>
     /// Validade do lease de Processing (LockedUntil). Deve cobrir com folga o
-    /// tempo máximo de um envio; vencido, o job de recuperação (Etapa 7)
-    /// devolve o e-mail para Pending.
+    /// tempo máximo de um envio; vencido, o job de recuperação devolve o
+    /// e-mail para Pending.
     /// </summary>
     public TimeSpan LockDuration { get; init; } = TimeSpan.FromMinutes(2);
 
@@ -23,30 +24,36 @@ public sealed class EmailProcessingOptions
         $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid().ToString("N")[..8]}";
 }
 
-/// <summary>O que o consumidor deve fazer com a mensagem depois do processamento.</summary>
+/// <summary>Resultado do processamento. Todos, exceto NotFound, terminam em ACK.</summary>
 public enum ProcessEmailOutcome
 {
-    /// <summary>Enviado e gravado como Sent. ACK.</summary>
+    /// <summary>Enviado e gravado como Sent.</summary>
     Sent,
 
-    /// <summary>Envio falhou e foi gravado como Failed. ACK (a falha está no banco, não na fila).</summary>
+    /// <summary>Falhou com tentativas restantes: voltou para Pending com novo evento agendado na Outbox.</summary>
+    RetryScheduled,
+
+    /// <summary>Provedor indisponível (circuito aberto): adiado sem enviar e sem consumir tentativa.</summary>
+    Postponed,
+
+    /// <summary>Erro permanente ou tentativas esgotadas: gravado como Failed.</summary>
     Failed,
 
-    /// <summary>Não estava Pending (duplicata, cancelado, outra instância assumiu). ACK sem enviar.</summary>
+    /// <summary>Não estava Pending ou outra instância venceu a disputa. Nada a fazer.</summary>
     Skipped,
 
     /// <summary>O e-mail não existe: a mensagem não pode ser processada. Reject → DLQ.</summary>
     NotFound
 }
 
-/// <summary>
-/// Processa uma mensagem da fila email.send (passos 7 a 11 da seção 3).
-/// Nesta etapa ainda não há retry: qualquer falha marca Failed.
-/// </summary>
+/// <summary>Processa uma mensagem da fila email.send (passos 7 a 11 da seção 3).</summary>
 public sealed class ProcessEmailHandler(
     IEmailRepository emails,
+    IOutboxRepository outbox,
     IUnitOfWork unitOfWork,
     IEmailSender sender,
+    IEmailSenderAvailability availability,
+    RetryBackoff backoff,
     TimeProvider timeProvider,
     EmailProcessingOptions options,
     ILogger<ProcessEmailHandler> logger)
@@ -67,36 +74,91 @@ public sealed class ProcessEmailHandler(
             return ProcessEmailOutcome.Skipped;
         }
 
+        // Circuito aberto: nem começa. Adia sem tocar no contador de tentativas.
+        if (availability.RetryAfter is { } wait)
+            return await PostponeAsync(email, wait, cancellationToken);
+
         // 1ª gravação: Pending -> Processing, com lease, e a tentativa aberta.
         var now = timeProvider.GetUtcNow().UtcDateTime;
         email.StartProcessing(now, now + options.LockDuration);
         var attempt = EmailAttempt.Start(email.Id, email.Attempts + 1, now, options.WorkerId);
         emails.AddAttempt(attempt);
-        try
-        {
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-        catch (ConcurrencyConflictException)
-        {
-            // Idempotência, 2ª camada: o RowVersion mudou, outra instância assumiu o e-mail.
-            logger.LogInformation("E-mail {EmailId} assumido por outra instância; mensagem descartada.", emailId);
-            return ProcessEmailOutcome.Skipped;
-        }
+        if (!await TrySaveAsync("assumir", email.Id, cancellationToken))
+            return ProcessEmailOutcome.Skipped; // idempotência, 2ª camada: outra instância venceu
 
         var result = await SendAsync(email, cancellationToken);
 
-        // 2ª gravação: resultado da tentativa e novo status.
+        // 2ª gravação: resultado da tentativa, novo status e, se houver retry, o novo evento.
         var finishedAt = timeProvider.GetUtcNow().UtcDateTime;
         attempt.Finish(finishedAt, ToAttemptOutcome(result.Status), result.SmtpStatusCode, result.Error);
-        if (result.Status == EmailSendStatus.Success)
-            email.MarkSent(finishedAt, result.ProviderMessageId);
-        else
-            email.MarkFailed(finishedAt, result.Error ?? result.Status.ToString());
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        var outcome = ApplyResult(email, result, finishedAt);
+        if (!await TrySaveAsync("gravar o resultado de", email.Id, cancellationToken))
+        {
+            // O lease venceu durante o envio e a recuperação já reagendou o e-mail.
+            // Se o envio deu certo, haverá uma duplicata (at-least-once): LockDuration
+            // precisa cobrir com folga o tempo máximo de envio.
+            return ProcessEmailOutcome.Skipped;
+        }
 
-        logger.LogInformation("E-mail {EmailId}: {Status} (tentativa {Attempt}, {DurationMs} ms).",
-            email.Id, email.Status, attempt.AttemptNumber, attempt.DurationMs);
-        return email.Status == EmailStatus.Sent ? ProcessEmailOutcome.Sent : ProcessEmailOutcome.Failed;
+        logger.LogInformation("E-mail {EmailId}: {Outcome} (tentativa {Attempt}, {DurationMs} ms).",
+            email.Id, outcome, attempt.AttemptNumber, attempt.DurationMs);
+        return outcome;
+    }
+
+    private ProcessEmailOutcome ApplyResult(Email email, EmailSendResult result, DateTime now)
+    {
+        if (result.Status == EmailSendStatus.Success)
+        {
+            email.MarkSent(now, result.ProviderMessageId);
+            return ProcessEmailOutcome.Sent;
+        }
+
+        var error = result.Error ?? result.Status.ToString();
+        var retryable = result.Status == EmailSendStatus.TransientError
+                        || (result.Status == EmailSendStatus.Ambiguous && backoff.RetriesAmbiguousResults);
+
+        if (retryable && email.HasAttemptsRemaining)
+        {
+            // A tentativa atual ainda não foi contada em Attempts: ela é a de número Attempts + 1.
+            var nextAttemptAt = now + backoff.DelayAfter(email.Attempts + 1);
+            email.ScheduleRetry(now, nextAttemptAt, error);
+            outbox.Add(SendEmailMessage.ToOutbox(email, now, nextAttemptAt));
+            return ProcessEmailOutcome.RetryScheduled;
+        }
+
+        email.MarkFailed(now, error);
+        return ProcessEmailOutcome.Failed;
+    }
+
+    private async Task<ProcessEmailOutcome> PostponeAsync(Email email, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var nextAttemptAt = now + backoff.Spread(wait);
+        email.Postpone(now, nextAttemptAt, "Provedor indisponível (circuito aberto); envio adiado.");
+        outbox.Add(SendEmailMessage.ToOutbox(email, now, nextAttemptAt));
+
+        if (!await TrySaveAsync("adiar", email.Id, cancellationToken))
+            return ProcessEmailOutcome.Skipped;
+
+        logger.LogInformation("E-mail {EmailId} adiado para {NextAttemptAt:O}: provedor indisponível.",
+            email.Id, nextAttemptAt);
+        return ProcessEmailOutcome.Postponed;
+    }
+
+    /// <summary>Grava; false se o RowVersion mudou (outra instância ou a recuperação mexeu no e-mail).</summary>
+    private async Task<bool> TrySaveAsync(string step, Guid emailId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (ConcurrencyConflictException)
+        {
+            logger.LogInformation("Conflito de concorrência ao {Step} o e-mail {EmailId}; mensagem descartada.",
+                step, emailId);
+            return false;
+        }
     }
 
     private async Task<EmailSendResult> SendAsync(Email email, CancellationToken cancellationToken)

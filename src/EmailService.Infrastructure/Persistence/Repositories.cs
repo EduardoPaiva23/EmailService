@@ -1,3 +1,4 @@
+using EmailService.Domain.Enums;
 using EmailService.Application.Abstractions.Persistence;
 using EmailService.Application.Exceptions;
 using EmailService.Domain.Entities;
@@ -14,6 +15,22 @@ internal sealed class EmailRepository(AppDbContext db) : IEmailRepository
 
     public Task<Email?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         db.Emails.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+
+    // Usa o índice filtrado IX_Emails_LockedUntil (Status = Processing).
+    public async Task<IReadOnlyList<Guid>> GetAbandonedIdsAsync(
+        DateTime now, int maxCount, CancellationToken cancellationToken = default) =>
+        await db.Emails
+            .Where(e => e.Status == EmailStatus.Processing && e.LockedUntil < now)
+            .OrderBy(e => e.LockedUntil)
+            .Select(e => e.Id)
+            .Take(maxCount)
+            .ToListAsync(cancellationToken);
+
+    public Task<EmailAttempt?> GetOpenAttemptAsync(Guid emailId, CancellationToken cancellationToken = default) =>
+        db.EmailAttempts
+            .Where(a => a.EmailId == emailId && a.FinishedAt == null)
+            .OrderByDescending(a => a.AttemptNumber)
+            .FirstOrDefaultAsync(cancellationToken);
 }
 
 internal sealed class OutboxRepository(AppDbContext db) : IOutboxRepository

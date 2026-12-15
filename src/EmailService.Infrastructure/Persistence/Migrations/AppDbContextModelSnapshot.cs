@@ -126,6 +126,9 @@ namespace EmailService.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("IX_Emails_CreatedAt");
+
                     b.HasIndex("LockedUntil")
                         .HasDatabaseName("IX_Emails_LockedUntil")
                         .HasFilter("[Status] = 2");
@@ -254,6 +257,10 @@ namespace EmailService.Infrastructure.Persistence.Migrations
                     b.HasIndex("AvailableAt")
                         .HasDatabaseName("IX_OutboxMessages_AvailableAt")
                         .HasFilter("[PublishedAt] IS NULL");
+
+                    b.HasIndex("PublishedAt")
+                        .HasDatabaseName("IX_OutboxMessages_PublishedAt")
+                        .HasFilter("[PublishedAt] IS NOT NULL");
 
                     b.ToTable("OutboxMessages", (string)null);
                 });

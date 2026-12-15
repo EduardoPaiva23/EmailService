@@ -36,6 +36,7 @@ public static class DependencyInjection
         services.AddScoped<IIdempotencyKeyRepository, IdempotencyKeyRepository>();
         services.AddScoped<IApiClientRepository, ApiClientRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<IDataRetentionStore, DataRetentionStore>();
         var seedSection = configuration.GetSection(DevelopmentSeedOptions.SectionName);
         services.AddSingleton(new DevelopmentSeedOptions(seedSection["ApiKey"], seedSection["ClientName"]));
         services.AddScoped<DevelopmentDataSeeder>();
@@ -54,26 +55,29 @@ public static class DependencyInjection
     }
 
     /// <summary>
-    /// Escolhe o IEmailSender por <c>EmailSending:Provider</c>: <c>Smtp</c> (padrão)
-    /// ou <c>Fake</c> (simulado, para demonstrações e testes).
+    /// Escolhe o sender real por <c>EmailSending:Provider</c>: <c>Smtp</c> (padrão)
+    /// ou <c>Fake</c> (simulado, para demonstrações e testes). O real fica
+    /// registrado com chave; por fora, IEmailSender é o decorador com limite
+    /// de taxa e circuit breaker.
     /// </summary>
     private static void AddEmailSending(IServiceCollection services, IConfiguration configuration)
     {
         var provider = configuration[$"{EmailSendingProviders.SectionName}:Provider"] ?? EmailSendingProviders.Smtp;
+        const string key = ResilientEmailSender.InnerSenderKey;
 
         if (provider.Equals(EmailSendingProviders.Smtp, StringComparison.OrdinalIgnoreCase))
         {
             services.AddSingleton(
                 configuration.GetSection(SmtpOptions.SectionName).Get<SmtpOptions>() ?? new SmtpOptions());
             services.AddSingleton<SmtpConnectionPool>();
-            services.AddSingleton<IEmailSender, SmtpEmailSender>();
+            services.AddKeyedSingleton<IEmailSender, SmtpEmailSender>(key);
         }
         else if (provider.Equals(EmailSendingProviders.Fake, StringComparison.OrdinalIgnoreCase))
         {
             services.AddSingleton(
                 configuration.GetSection(FakeEmailSenderOptions.SectionName).Get<FakeEmailSenderOptions>()
                 ?? new FakeEmailSenderOptions());
-            services.AddSingleton<IEmailSender, FakeEmailSender>();
+            services.AddKeyedSingleton<IEmailSender, FakeEmailSender>(key);
         }
         else
         {
@@ -81,5 +85,13 @@ public static class DependencyInjection
                 $"{EmailSendingProviders.SectionName}:Provider '{provider}' inválido. Use " +
                 $"'{EmailSendingProviders.Smtp}' ou '{EmailSendingProviders.Fake}'.");
         }
+
+        // Uma única instância nos dois papéis: o estado do circuito é compartilhado.
+        services.AddSingleton(
+            configuration.GetSection(EmailSendingResilienceOptions.SectionName).Get<EmailSendingResilienceOptions>()
+            ?? new EmailSendingResilienceOptions());
+        services.AddSingleton<ResilientEmailSender>();
+        services.AddSingleton<IEmailSender>(sp => sp.GetRequiredService<ResilientEmailSender>());
+        services.AddSingleton<IEmailSenderAvailability>(sp => sp.GetRequiredService<ResilientEmailSender>());
     }
 }

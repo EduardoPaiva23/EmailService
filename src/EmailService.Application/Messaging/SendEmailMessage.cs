@@ -1,4 +1,5 @@
 using System.Text.Json;
+using EmailService.Domain.Entities;
 
 namespace EmailService.Application.Messaging;
 
@@ -14,4 +15,16 @@ public sealed record SendEmailMessage(Guid EmailId, Guid CorrelationId, DateTime
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+    /// <summary>
+    /// Evento de envio para a Outbox. O Dispatcher só o publica a partir de
+    /// <paramref name="availableAt"/>: é assim que retry e adiamento são
+    /// agendados (decisão D2: sem filas com atraso no RabbitMQ).
+    /// </summary>
+    public static OutboxMessage ToOutbox(Email email, DateTime now, DateTime availableAt) =>
+        OutboxMessage.Create(
+            Type,
+            new SendEmailMessage(email.Id, email.CorrelationId, now).ToJson(),
+            occurredAt: now,
+            availableAt: availableAt);
 }

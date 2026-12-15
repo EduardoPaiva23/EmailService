@@ -51,7 +51,7 @@ public class OutboxDispatcherTests
 
         var published = await Dispatcher().DispatchBatchAsync();
 
-        Assert.Equal(2, published);
+        Assert.Equal(2, published.Published);
         Assert.Equal([a.Id, b.Id], _publisher.Published.Select(m => m.MessageId));
         Assert.Equal([a.Id, b.Id], _store.MarkedPublished.Select(m => m.Id));
         Assert.All(_store.MarkedPublished, m => Assert.Equal("worker-a", m.LockedBy));
@@ -95,7 +95,7 @@ public class OutboxDispatcherTests
 
         var published = await Dispatcher().DispatchBatchAsync();
 
-        Assert.Equal(1, published);
+        Assert.Equal(1, published.Published);
         var failure = Assert.Single(_store.MarkedFailed);
         Assert.Equal(failing.Id, failure.Id);
         Assert.Equal("worker-a", failure.LockedBy);
@@ -108,8 +108,54 @@ public class OutboxDispatcherTests
     {
         var published = await Dispatcher().DispatchBatchAsync();
 
-        Assert.Equal(0, published);
+        Assert.Equal(0, published.Published);
+        Assert.False(published.AllFailed);
         Assert.Empty(_publisher.Published);
+    }
+
+    // ---------- espera entre varreduras ----------
+
+    private static readonly OutboxDispatcherOptions PollOptions = new()
+    {
+        BatchSize = 100,
+        PollInterval = TimeSpan.FromSeconds(1),
+        MaxFailureBackoff = TimeSpan.FromSeconds(30)
+    };
+
+    [Fact]
+    public void FullBatch_ScansAgainImmediately()
+    {
+        Assert.Equal(TimeSpan.Zero,
+            OutboxDispatcher.DelayBeforeNextScan(new OutboxDispatchResult(100, 100), 0, PollOptions));
+    }
+
+    [Fact]
+    public void PartialOrEmptyBatch_WaitsThePollInterval()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(1),
+            OutboxDispatcher.DelayBeforeNextScan(new OutboxDispatchResult(3, 3), 0, PollOptions));
+        Assert.Equal(TimeSpan.FromSeconds(1),
+            OutboxDispatcher.DelayBeforeNextScan(new OutboxDispatchResult(0, 0), 0, PollOptions));
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 4)]
+    [InlineData(4, 16)]
+    [InlineData(5, 30)] // 32 s, limitado a 30
+    [InlineData(100, 30)]
+    public void ConsecutiveFailedScans_BackOffExponentially(int failures, int expectedSeconds)
+    {
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds),
+            OutboxDispatcher.DelayBeforeNextScan(new OutboxDispatchResult(100, 0), failures, PollOptions));
+    }
+
+    [Fact]
+    public void AllFailed_OnlyWhenThereWereEventsAndNoneWasPublished()
+    {
+        Assert.True(new OutboxDispatchResult(5, 0).AllFailed);
+        Assert.False(new OutboxDispatchResult(5, 1).AllFailed);
+        Assert.False(new OutboxDispatchResult(0, 0).AllFailed);
     }
 
     private sealed class FakeOutboxStore : IOutboxStore

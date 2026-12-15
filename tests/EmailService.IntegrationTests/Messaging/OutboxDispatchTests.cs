@@ -75,7 +75,7 @@ public sealed class OutboxDispatchTests(SqlServerFixture sql, RabbitMqFixture ra
     private async Task DispatchAllAsync(IServiceProvider services, string instanceId = "test-instance")
     {
         // Eventos pendentes de outros testes (ex.: da API) também são publicados.
-        while (await Dispatcher(services, instanceId).DispatchBatchAsync() > 0) { }
+        while ((await Dispatcher(services, instanceId).DispatchBatchAsync()).Published > 0) { }
     }
 
     [Fact]

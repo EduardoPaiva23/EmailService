@@ -1,7 +1,10 @@
+using EmailService.Application.Abstractions.EmailSending;
 using EmailService.Application.Messaging;
 using EmailService.Application.Security;
+using EmailService.Application.UseCases.DataRetention;
 using EmailService.Application.UseCases.GetEmailStatus;
 using EmailService.Application.UseCases.ProcessEmail;
+using EmailService.Application.UseCases.RecoverAbandonedEmails;
 using EmailService.Application.UseCases.SendEmail;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,7 +29,17 @@ public static class DependencyInjection
         services.AddScoped<OutboxDispatcher>();
 
         services.TryAddSingleton(new EmailProcessingOptions());
+        services.TryAddSingleton(new RetryOptions());
+        services.TryAddSingleton(sp => new RetryBackoff(sp.GetRequiredService<RetryOptions>()));
+        // Padrão sem circuit breaker; a Infrastructure registra o real junto com o sender.
+        services.TryAddSingleton<IEmailSenderAvailability, AlwaysAvailable>();
         services.AddScoped<ProcessEmailHandler>();
+
+        services.TryAddSingleton(new RecoveryOptions());
+        services.AddScoped<RecoverAbandonedEmailsHandler>();
+
+        services.TryAddSingleton(new DataRetentionOptions());
+        services.AddScoped<DataRetentionHandler>();
 
         return services;
     }

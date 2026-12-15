@@ -26,6 +26,13 @@ public sealed class RabbitMqOptions
     /// <summary>Quantas mensagens o consumidor processa ao mesmo tempo.</summary>
     public ushort ConsumerConcurrency { get; init; } = 4;
 
+    /// <summary>
+    /// Espera antes de devolver à fila uma mensagem que falhou por erro de
+    /// infraestrutura. Com DeliveryLimit 5 e 5 s, a mensagem resiste a cerca
+    /// de 25 s de banco fora antes de ir para a DLQ.
+    /// </summary>
+    public TimeSpan RequeueDelay { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Quanto esperar ao abrir a conexão antes de desistir.</summary>
     public TimeSpan ConnectionTimeout { get; init; } = TimeSpan.FromSeconds(10);
 }

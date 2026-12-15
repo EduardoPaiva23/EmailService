@@ -145,6 +145,36 @@ public class EmailTests
         Assert.Throws<DomainException>(() => email.ScheduleRetry(Now, Now.AddSeconds(-1), "erro"));
     }
 
+    // ---------- Postpone: Pending continua Pending, sem gastar tentativa ----------
+
+    [Fact]
+    public void Postpone_KeepsPending_WithoutConsumingAnAttempt()
+    {
+        var email = NewEmail();
+        var next = Now.AddSeconds(30);
+
+        email.Postpone(Now, next, "Circuito aberto");
+
+        Assert.Equal(EmailStatus.Pending, email.Status);
+        Assert.Equal(0, email.Attempts);
+        Assert.Equal(next, email.NextAttemptAt);
+        Assert.Equal("Circuito aberto", email.LastError);
+    }
+
+    [Fact]
+    public void Postpone_OnlyFromPending()
+    {
+        var email = ProcessingEmail();
+
+        Assert.Throws<InvalidEmailStatusTransitionException>(() => email.Postpone(Now, Now.AddSeconds(30), "x"));
+    }
+
+    [Fact]
+    public void Postpone_RejectsNextAttemptInThePast()
+    {
+        Assert.Throws<DomainException>(() => NewEmail().Postpone(Now, Now.AddSeconds(-1), "x"));
+    }
+
     [Fact]
     public void HasAttemptsRemaining_IsFalseOnLastAttempt()
     {

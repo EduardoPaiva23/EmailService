@@ -34,6 +34,9 @@ internal sealed class EmailConfiguration : IEntityTypeConfiguration<Email>
             .HasFilter($"[Status] = {(int)EmailStatus.Processing}")
             .HasDatabaseName("IX_Emails_LockedUntil");
 
+        // Limpeza (retenção): e-mails antigos em estado final.
+        builder.HasIndex(e => e.CreatedAt).HasDatabaseName("IX_Emails_CreatedAt");
+
         builder.Ignore(e => e.HasAttemptsRemaining);
     }
 }
@@ -72,6 +75,11 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.HasIndex(o => o.AvailableAt)
             .HasFilter("[PublishedAt] IS NULL")
             .HasDatabaseName("IX_OutboxMessages_AvailableAt");
+
+        // Limpeza (retenção): apenas eventos já publicados.
+        builder.HasIndex(o => o.PublishedAt)
+            .HasFilter("[PublishedAt] IS NOT NULL")
+            .HasDatabaseName("IX_OutboxMessages_PublishedAt");
     }
 }
 
