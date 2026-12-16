@@ -13,6 +13,8 @@ public sealed class ProblemDetailsExceptionHandler(IProblemDetailsService proble
         {
             IdempotencyConflictException => (StatusCodes.Status422UnprocessableEntity, "Idempotency-Key reutilizada"),
             InvalidEmailStatusTransitionException => (StatusCodes.Status409Conflict, "Transição de status inválida"),
+            // O Worker alterou o e-mail entre a leitura e a gravação (RowVersion).
+            ConcurrencyConflictException => (StatusCodes.Status409Conflict, "O e-mail foi alterado ao mesmo tempo; consulte e tente de novo"),
             DomainException => (StatusCodes.Status400BadRequest, "Solicitação inválida"),
             _ => null
         };

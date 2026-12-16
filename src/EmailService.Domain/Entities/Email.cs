@@ -150,13 +150,20 @@ public sealed class Email
         UpdatedAt = now;
     }
 
-    /// <summary>Failed -> Pending (retry manual), com o contador de tentativas zerado.</summary>
-    public void RetryManually(DateTime now)
+    /// <summary>
+    /// Failed -> Pending (retry manual), com <paramref name="additionalAttempts"/>
+    /// tentativas a mais. <see cref="Attempts"/> não é zerado: ele continua
+    /// contando todas as tentativas, e a numeração do histórico
+    /// (EmailAttempts) segue sem repetir (ex.: 6, 7, 8 depois de 1 a 5).
+    /// </summary>
+    public void RetryManually(DateTime now, int additionalAttempts)
     {
         EnsureStatus(EmailStatus.Failed, nameof(RetryManually));
+        if (additionalAttempts < 1)
+            throw new DomainException("O retry manual precisa de pelo menos 1 tentativa.");
 
         Status = EmailStatus.Pending;
-        Attempts = 0;
+        MaxAttempts = Attempts + additionalAttempts;
         NextAttemptAt = null;
         UpdatedAt = now;
     }

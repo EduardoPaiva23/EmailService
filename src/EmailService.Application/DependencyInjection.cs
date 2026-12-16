@@ -3,8 +3,11 @@ using EmailService.Application.Messaging;
 using EmailService.Application.Security;
 using EmailService.Application.UseCases.DataRetention;
 using EmailService.Application.UseCases.GetEmailStatus;
+using EmailService.Application.UseCases.ListEmails;
+using EmailService.Application.UseCases.ManageEmail;
 using EmailService.Application.UseCases.ProcessEmail;
 using EmailService.Application.UseCases.RecoverAbandonedEmails;
+using EmailService.Application.UseCases.ReprocessDeadLetters;
 using EmailService.Application.UseCases.SendEmail;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +25,9 @@ public static class DependencyInjection
         services.TryAddSingleton(new SendEmailOptions());
         services.AddScoped<SendEmailHandler>();
         services.AddScoped<GetEmailStatusHandler>();
+        services.AddScoped<ListEmailsHandler>();
+        services.AddScoped<CancelEmailHandler>();
+        services.AddScoped<RetryEmailHandler>();
         services.AddScoped<ApiKeyAuthenticator>();
         services.AddValidatorsFromAssemblyContaining<SendEmailCommandValidator>(ServiceLifetime.Singleton);
 
@@ -40,6 +46,8 @@ public static class DependencyInjection
 
         services.TryAddSingleton(new DataRetentionOptions());
         services.AddScoped<DataRetentionHandler>();
+
+        services.AddScoped<ReprocessDeadLettersHandler>();
 
         return services;
     }

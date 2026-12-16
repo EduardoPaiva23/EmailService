@@ -1,4 +1,5 @@
 using EmailService.Application.Abstractions.Persistence;
+using EmailService.Domain.Entities;
 using EmailService.Domain.Enums;
 
 namespace EmailService.Application.UseCases.GetEmailStatus;
@@ -14,7 +15,12 @@ public sealed record EmailStatusResult(
     DateTime CreatedAt,
     DateTime UpdatedAt,
     DateTime? SentAt,
-    string? LastError);
+    string? LastError)
+{
+    public static EmailStatusResult From(Email email) => new(
+        email.Id, email.Status, email.Recipient, email.Subject, email.Attempts,
+        email.CreatedAt, email.UpdatedAt, email.SentAt, email.LastError);
+}
 
 public sealed class GetEmailStatusHandler(IEmailRepository emails)
 {
@@ -25,8 +31,6 @@ public sealed class GetEmailStatusHandler(IEmailRepository emails)
         if (email is null || email.ClientId != query.ClientId)
             return null;
 
-        return new EmailStatusResult(
-            email.Id, email.Status, email.Recipient, email.Subject, email.Attempts,
-            email.CreatedAt, email.UpdatedAt, email.SentAt, email.LastError);
+        return EmailStatusResult.From(email);
     }
 }

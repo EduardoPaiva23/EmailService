@@ -1,5 +1,6 @@
 using EmailService.Application.Abstractions.Persistence;
 using EmailService.Application.Exceptions;
+using EmailService.Application.UseCases.GetEmailStatus;
 using EmailService.Domain.Entities;
 
 namespace EmailService.UnitTests.Application;
@@ -35,6 +36,21 @@ internal sealed class InMemoryStore : IEmailRepository, IOutboxRepository, IIdem
     void IEmailRepository.AddAttempt(EmailAttempt attempt) => _newAttempts.Add(attempt);
     Task<Email?> IEmailRepository.GetByIdAsync(Guid id, CancellationToken ct) =>
         Task.FromResult(Emails.SingleOrDefault(e => e.Id == id));
+
+    // Mesma semântica do repositório real; a ordem de Guid aqui é a do .NET
+    // (a do SQL Server é outra), o que basta para testar a paginação.
+    Task<IReadOnlyList<EmailStatusResult>> IEmailRepository.ListAsync(EmailListCriteria c, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<EmailStatusResult>>(Emails
+            .Where(e => e.ClientId == c.ClientId)
+            .Where(e => c.Status is null || e.Status == c.Status)
+            .Where(e => c.CreatedFrom is null || e.CreatedAt >= c.CreatedFrom)
+            .Where(e => c.CreatedTo is null || e.CreatedAt < c.CreatedTo)
+            .Where(e => c.After is not { } a || e.CreatedAt < a.CreatedAt || (e.CreatedAt == a.CreatedAt && e.Id.CompareTo(a.Id) < 0))
+            .OrderByDescending(e => e.CreatedAt)
+            .ThenByDescending(e => e.Id)
+            .Take(c.Take)
+            .Select(EmailStatusResult.From)
+            .ToList());
 
     Task<IReadOnlyList<Guid>> IEmailRepository.GetAbandonedIdsAsync(DateTime now, int maxCount, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<Guid>>(Emails

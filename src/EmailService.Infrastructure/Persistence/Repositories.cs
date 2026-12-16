@@ -1,6 +1,7 @@
 using EmailService.Domain.Enums;
 using EmailService.Application.Abstractions.Persistence;
 using EmailService.Application.Exceptions;
+using EmailService.Application.UseCases.GetEmailStatus;
 using EmailService.Domain.Entities;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,42 @@ internal sealed class EmailRepository(AppDbContext db) : IEmailRepository
 
     public Task<Email?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         db.Emails.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+
+    // Keyset pagination: em vez de OFFSET (que lê e descarta todas as linhas
+    // anteriores), filtra "depois do cursor" e usa o índice
+    // IX_Emails_ClientId_CreatedAt, que já está em CreatedAt DESC. O custo de
+    // uma página é o mesmo na primeira e na milésima.
+    public async Task<IReadOnlyList<EmailStatusResult>> ListAsync(
+        EmailListCriteria criteria, CancellationToken cancellationToken = default)
+    {
+        var query = db.Emails.AsNoTracking().Where(e => e.ClientId == criteria.ClientId);
+
+        if (criteria.Status is { } status)
+            query = query.Where(e => e.Status == status);
+        if (criteria.CreatedFrom is { } from)
+            query = query.Where(e => e.CreatedAt >= from);
+        if (criteria.CreatedTo is { } to)
+            query = query.Where(e => e.CreatedAt < to);
+
+        if (criteria.After is { } after)
+        {
+            // "Depois" na ordem DESC = mais antigo, ou mesmo instante com Id menor.
+            // A comparação de Guid é feita pelo SQL Server, com a mesma regra do
+            // ORDER BY abaixo; por isso as duas são sempre coerentes.
+            query = query.Where(e =>
+                e.CreatedAt < after.CreatedAt ||
+                (e.CreatedAt == after.CreatedAt && e.Id < after.Id));
+        }
+
+        return await query
+            .OrderByDescending(e => e.CreatedAt)
+            .ThenByDescending(e => e.Id)
+            .Take(criteria.Take)
+            .Select(e => new EmailStatusResult(
+                e.Id, e.Status, e.Recipient, e.Subject, e.Attempts,
+                e.CreatedAt, e.UpdatedAt, e.SentAt, e.LastError))
+            .ToListAsync(cancellationToken);
+    }
 
     // Usa o índice filtrado IX_Emails_LockedUntil (Status = Processing).
     public async Task<IReadOnlyList<Guid>> GetAbandonedIdsAsync(

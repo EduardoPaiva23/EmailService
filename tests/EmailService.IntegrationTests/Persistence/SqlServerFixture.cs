@@ -74,9 +74,13 @@ public sealed class SqlServerFixture : IAsyncLifetime
     /// <summary>Cria um ApiClient com uma API key conhecida, para chamar a API.</summary>
     public async Task<(ApiClient Client, string ApiKey)> CreateClientWithKeyAsync()
     {
-        var apiKey = "es_test_" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+        // O prefixo (12 caracteres) tem índice único. Com "es_test_" sobravam só
+        // 4 hex aleatórios (65.536 valores): com dezenas de clientes por
+        // execução, a colisão era provável (paradoxo do aniversário). Com
+        // "es_", sobram 9 hex: cerca de 68 bilhões de valores.
+        var apiKey = "es_" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
         var client = ApiClient.Create(
-            "Cliente " + apiKey[8..14],
+            "Cliente " + apiKey[3..9],
             ApiKeyHasher.GetPrefix(apiKey),
             ApiKeyHasher.Hash(apiKey),
             DateTime.UtcNow);

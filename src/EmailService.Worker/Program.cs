@@ -4,6 +4,7 @@ using EmailService.Application.UseCases.DataRetention;
 using EmailService.Application.UseCases.ProcessEmail;
 using EmailService.Application.UseCases.RecoverAbandonedEmails;
 using EmailService.Infrastructure;
+using EmailService.Worker.Commands;
 using EmailService.Worker.HostedServices;
 using Serilog;
 
@@ -29,16 +30,30 @@ builder.Services
     .AddApplication()
     .AddInfrastructure(builder.Configuration);
 
-builder.Services.AddHostedService<OutboxDispatcherService>();
-builder.Services.AddHostedService<EmailConsumerService>();
-builder.Services.AddHostedService<AbandonedEmailRecoveryService>();
-builder.Services.AddHostedService<DataRetentionService>();
+// Modo comando (ex.: reprocess-dlq): roda uma tarefa e sai, sem os serviços contínuos.
+var isCommand = ReprocessDeadLettersCommand.IsRequested(args);
+if (!isCommand)
+{
+    builder.Services.AddHostedService<OutboxDispatcherService>();
+    builder.Services.AddHostedService<EmailConsumerService>();
+    builder.Services.AddHostedService<AbandonedEmailRecoveryService>();
+    builder.Services.AddHostedService<DataRetentionService>();
+}
 
 // Tempo para os envios em andamento terminarem no desligamento (padrão do .NET: 30 s).
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
 
 var host = builder.Build();
-host.Run();
+
+if (isCommand)
+{
+    // DisposeAsync: a conexão RabbitMQ (singleton) só tem descarte assíncrono.
+    try { return await ReprocessDeadLettersCommand.RunAsync(host); }
+    finally { await ((IAsyncDisposable)host).DisposeAsync(); }
+}
+
+await host.RunAsync(); // descarta o host ao terminar
+return 0;
 
 void AddOptions<T>(string sectionName) where T : class, new() =>
     builder.Services.AddSingleton(builder.Configuration.GetSection(sectionName).Get<T>() ?? new T());
