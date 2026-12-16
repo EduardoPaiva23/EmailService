@@ -1468,6 +1468,61 @@ Testes:
 Entrega: operador consegue consultar, cancelar, reenviar e reprocessar
 sem acesso direto ao banco.
 
+Decisões tomadas na implementação:
+
+-   **Paginação por cursor (keyset), não por `OFFSET`:** ordem
+    `CreatedAt DESC, Id DESC`; a próxima página filtra "depois do último
+    item" e usa o índice `IX_Emails_ClientId_CreatedAt`, com custo igual
+    em qualquer página. Com `OFFSET`, a página N lê e descarta todas as
+    anteriores, e uma inserção entre duas chamadas repete ou pula itens.
+-   **`Id` como desempate:** e-mails criados no mesmo instante seriam
+    pulados entre páginas sem ele. A comparação de `Guid` é feita pelo
+    SQL Server, com a mesma regra do `ORDER BY`. Um teste de mutação
+    mostrou que o primeiro teste não pegava a falta do desempate (o
+    empate nunca caía na divisa de página); os dados foram ajustados.
+-   **Cursor opaco:** Base64Url de `(CreatedAt.Ticks, Id)`, 24 bytes. O
+    cliente só devolve o `nextCursor`; o formato pode mudar sem quebrar
+    a API. Cursor inválido: `400`.
+-   **Sem `COUNT(*)`:** a consulta pede `limit + 1` itens; se o extra
+    vier, há próxima página. `nextCursor` nulo indica a última.
+-   **Filtros:** `status`, `createdFrom` (inclusivo) e `createdTo`
+    (exclusivo), recebidos como `DateTimeOffset` e convertidos para UTC
+    (um `DateTime` com `Z` seria convertido para o fuso do servidor).
+    `limit` de 1 a 100 (padrão 50). A listagem não traz o corpo.
+-   **Cancelamento e retry manual:** `CancelEmailHandler` e
+    `RetryEmailHandler`. Transição inválida: `409`. Conflito de
+    `RowVersion` (o Worker alterou o e-mail ao mesmo tempo) também vira
+    `409`. E-mail de outro cliente: `404`.
+-   **Cancelado com evento pendente:** o evento continua na Outbox ou na
+    fila; o consumidor vê `Cancelled` e ignora. Não é preciso apagá-lo.
+-   **Retry manual não zera `Attempts`:** `RetryManually(now,
+    additionalAttempts)` soma `Email:MaxAttempts` ao limite. Assim a
+    numeração de `EmailAttempts` continua (1, 2, depois 3…) sem repetir.
+    O evento é gravado na Outbox na mesma transação; resposta `202`.
+-   **Reprocessamento da DLQ como comando do Worker** (`reprocess-dlq
+    --max N`), e não endpoint: a API não fala com o RabbitMQ e não há
+    perfil de administrador. O comando roda uma vez e termina, sem os
+    hosted services.
+-   **Cada mensagem é decidida pelo banco:** e-mail `Pending` → volta
+    para `email.send` como mensagem nova (sem `x-death`, contagem de
+    entregas zerada); outro status → descartada; JSON inválido, tipo
+    desconhecido ou e-mail inexistente → mantida para análise.
+-   **Leitura controlada:** `BasicGet` sem auto-ack, até o total que
+    havia no início (e `--max`). As mantidas são republicadas no fim da
+    DLQ (um Nack com requeue as devolveria ao início, e o próximo
+    `BasicGet` leria a mesma). O motivo original fica no cabeçalho
+    `x-emailservice-dead-reason`. Publica com confirmação antes de dar
+    ACK: na pior hipótese, duplica (o consumidor é idempotente); nunca
+    perde. Mensagem lida sem ação volta à DLQ quando o canal fecha.
+-   **Teste instável corrigido:** a fixture criava chaves `es_test_…`,
+    deixando 4 caracteres aleatórios nos 12 do `KeyPrefix` (índice
+    único): ~65 mil valores, colisão provável com dezenas de clientes
+    por execução (paradoxo do aniversário). Agora são 9. O item de
+    endurecimento das API keys no backlog trata a causa de fundo.
+-   **Segurança:** `System.Text.Json` 11.0.0, trazido pelo Serilog 11,
+    tem dois avisos de DoS (CVE-2026-128145 e CVE-2026-136570). API e
+    Worker fixam a 11.0.1.
+
 ### Etapa 9 --- Observabilidade
 
 Itens:
@@ -1520,12 +1575,13 @@ picos estimados, e os parâmetros calibrados documentados.
 
 ## 12. Próxima atividade
 
-Etapas 1 a 7 concluídas. O MVP (`POST` → Outbox → RabbitMQ → Worker →
-SMTP → `Sent`) agora resiste a falhas: retry com backoff, recuperação
-de envios abandonados, circuit breaker, rate limiting e limpeza de
-dados.
+Etapas 1 a 8 concluídas. O MVP (`POST` → Outbox → RabbitMQ → Worker →
+SMTP → `Sent`) resiste a falhas (retry com backoff, recuperação,
+circuit breaker, rate limiting, limpeza de dados) e pode ser operado
+sem acesso ao banco: histórico paginado, cancelamento, retry manual e
+reprocessamento da DLQ.
 
-Próxima: Etapa 8, operação.
+Próxima: Etapa 9, observabilidade.
 
 ------------------------------------------------------------------------
 

@@ -213,16 +213,29 @@ public class EmailTests
     // ---------- RetryManually: Failed -> Pending ----------
 
     [Fact]
-    public void RetryManually_FromFailed_ReturnsToPendingWithAttemptsReset()
+    public void RetryManually_FromFailed_ReturnsToPendingWithMoreAttempts()
+    {
+        var email = FailedEmail(); // 1 tentativa usada
+
+        email.RetryManually(Now.AddHours(1), additionalAttempts: 3);
+
+        Assert.Equal(EmailStatus.Pending, email.Status);
+        Assert.Equal(1, email.Attempts);     // o histórico não é apagado
+        Assert.Equal(4, email.MaxAttempts);  // 1 usada + 3 novas
+        Assert.True(email.HasAttemptsRemaining);
+        Assert.Null(email.NextAttemptAt);
+        Assert.Equal(Now.AddHours(1), email.UpdatedAt);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void RetryManually_RequiresAtLeastOneAttempt(int additionalAttempts)
     {
         var email = FailedEmail();
 
-        email.RetryManually(Now.AddHours(1));
-
-        Assert.Equal(EmailStatus.Pending, email.Status);
-        Assert.Equal(0, email.Attempts);
-        Assert.Null(email.NextAttemptAt);
-        Assert.Equal(Now.AddHours(1), email.UpdatedAt);
+        Assert.Throws<DomainException>(() => email.RetryManually(Now, additionalAttempts));
+        Assert.Equal(EmailStatus.Failed, email.Status);
     }
 
     // ---------- Transições inválidas ----------
@@ -238,8 +251,8 @@ public class EmailTests
         { "MarkFailed em Failed", FailedEmail, e => e.MarkFailed(Now, "x") },
         { "Cancel em Processing", () => ProcessingEmail(), e => e.Cancel(Now) },
         { "Cancel em Failed", FailedEmail, e => e.Cancel(Now) },
-        { "RetryManually em Pending", () => NewEmail(), e => e.RetryManually(Now) },
-        { "RetryManually em Processing", () => ProcessingEmail(), e => e.RetryManually(Now) },
+        { "RetryManually em Pending", () => NewEmail(), e => e.RetryManually(Now, 3) },
+        { "RetryManually em Processing", () => ProcessingEmail(), e => e.RetryManually(Now, 3) },
     };
 
     [Theory]
@@ -279,6 +292,6 @@ public class EmailTests
         Assert.Throws<InvalidEmailStatusTransitionException>(() => Arrange().ScheduleRetry(Now, Now.AddMinutes(1), "x"));
         Assert.Throws<InvalidEmailStatusTransitionException>(() => Arrange().MarkFailed(Now, "x"));
         Assert.Throws<InvalidEmailStatusTransitionException>(() => Arrange().Cancel(Now));
-        Assert.Throws<InvalidEmailStatusTransitionException>(() => Arrange().RetryManually(Now));
+        Assert.Throws<InvalidEmailStatusTransitionException>(() => Arrange().RetryManually(Now, 3));
     }
 }

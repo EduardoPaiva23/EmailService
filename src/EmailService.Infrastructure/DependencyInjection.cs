@@ -49,6 +49,7 @@ public static class DependencyInjection
         services.AddScoped<IOutboxStore, OutboxStore>();
 
         services.AddSingleton<RabbitMqEmailConsumer>();
+        services.AddScoped<IDeadLetterQueue, RabbitMqDeadLetterQueue>();
 
         AddEmailSending(services, configuration);
         return services;
