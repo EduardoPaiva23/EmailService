@@ -610,6 +610,7 @@ Respostas de erro usam `ProblemDetails` (RFC 9457):
   Testcontainers           Testes de integração com dependências em containers
   Docker Compose           Ambiente local
   Mailpit                  SMTP falso para desenvolvimento e testes
+  Aspire Dashboard         Painel local de traces, métricas e logs (OTLP)
 
 Documentação:
 
@@ -621,6 +622,9 @@ Documentação:
 -   MailKit: https://github.com/jstedfast/MailKit
 -   EF Core: https://learn.microsoft.com/pt-br/ef/core/
 -   Mailpit: https://mailpit.axllent.org/
+-   OpenTelemetry .NET: https://opentelemetry.io/docs/languages/dotnet/
+-   Aspire Dashboard standalone:
+    https://learn.microsoft.com/dotnet/aspire/fundamentals/dashboard/standalone
 
 ## 10. Etapa 1 --- Fundação da Solution
 
@@ -1539,6 +1543,102 @@ Itens:
 Entrega: painel local (ex.: Grafana ou Aspire Dashboard) mostrando
 throughput, latência, falhas e backlog durante um envio em lote.
 
+Decisões tomadas na implementação:
+
+-   **Projeto `EmailService.ServiceDefaults`** (padrão do .NET Aspire):
+    `AddServiceDefaults` configura Serilog, OpenTelemetry (traces,
+    métricas e logs) e o check `self`; `MapDefaultEndpoints` expõe
+    `/health/live` e `/health/ready`. API e Worker usam o mesmo código.
+-   **Application e Infrastructure não dependem do OpenTelemetry:** usam
+    só `System.Diagnostics` (`ActivitySource` "EmailService") e
+    `System.Diagnostics.Metrics` (`Meter` "EmailService", criado por
+    `IMeterFactory`). O OpenTelemetry só "escuta" essas fontes, no
+    ServiceDefaults. Trocar de exportador não toca no domínio.
+-   **Um trace por e-mail, da API ao envio:** o `traceparent` (W3C) da
+    requisição é gravado na nova coluna `OutboxMessages.TraceParent`
+    (migration `OutboxTraceParent`). O Dispatcher cria o span `publish
+    SendEmail` como filho dele e envia o próprio contexto no cabeçalho
+    AMQP `traceparent`; o consumidor cria `process email.send` com esse
+    pai, e o handler cria `send email`. Retentativas continuam no mesmo
+    trace. A propagação é manual porque o
+    `RabbitMQ.Client.OpenTelemetry` ainda está em versão RC.
+-   **Por que gravar o contexto na Outbox:** a publicação acontece depois,
+    em outro processo (Worker), quando o `Activity` da requisição já
+    terminou. Sem a coluna, o trace se partiria em dois.
+-   **Métricas de negócio:** `emailservice.emails.accepted`,
+    `emailservice.send.attempts` (tag `outcome`: `success`,
+    `transient_error`, `permanent_error`, `ambiguous`, `abandoned`),
+    `emailservice.send.duration` (s), `emailservice.emails.completed`
+    (tag `status`: `sent`/`failed`), `emailservice.email.attempts`
+    (histograma de tentativas por e-mail concluído),
+    `emailservice.emails.retries`, `emailservice.emails.postponed` e
+    `emailservice.queue.wait` (tempo na fila, pelo cabeçalho
+    `x-emailservice-published-at-ms`). Replays idempotentes não contam
+    como aceitos; tentativas abandonadas não entram no histograma de
+    duração (distorceriam a latência).
+-   **Métricas de backlog** (gauges): `emailservice.queue.depth` (tag
+    `queue`: `email.send` e a DLQ), `emailservice.outbox.pending` e
+    `emailservice.outbox.oldest_age`. Um `BacklogMetricsService` no
+    Worker amostra a cada 15 s (`BacklogMetrics:Interval`); com o broker
+    fora, mantém a última profundidade lida.
+-   **Liveness não verifica dependências:** com o banco fora, o
+    orquestrador reiniciaria todas as instâncias em loop sem resolver
+    nada. **Readiness** da API: só SQL Server (graças à Outbox, a API
+    aceita e-mails com o RabbitMQ fora). Readiness do Worker: SQL Server
+    e RabbitMQ (`Unhealthy` → `503`) e SMTP (`Degraded` → continua
+    `200`, porque o retry com backoff já trata o SMTP fora). O check de
+    SMTP olha primeiro o circuit breaker e só então conecta e envia
+    `QUIT`.
+-   **Resposta dos health checks em JSON** com status e duração de cada
+    check; em caso de erro, mostra só o tipo da exceção, nunca a
+    mensagem (que pode conter host, usuário ou connection string).
+-   **Worker passou a ser `WebApplication`** (`Sdk.Web`, porta 5260) só
+    para expor os health checks. Efeito colateral: o Worker também tem
+    uma classe `Program` pública, e a `WebApplicationFactory` dos testes
+    da API passou a usar `EmailsController` como marcador.
+-   **Logs no painel:** Serilog com `writeToProviders: true` repassa os
+    eventos ao provider de logs do OpenTelemetry, e cada log chega ao
+    painel com `TraceId`/`SpanId`. Os providers padrão (`Console`,
+    `Debug`, `EventLog`) são removidos; sem isso, cada linha saía duas
+    vezes no console.
+-   **Exportação só quando configurada:** `UseOtlpExporter()` é chamado
+    apenas se `OTEL_EXPORTER_OTLP_ENDPOINT` existir (definido nos
+    `appsettings.Development.json`). Testes e ambientes sem coletor não
+    tentam exportar.
+-   **Aspire Dashboard no compose** (`aspire-dashboard`, imagem
+    `mcr.microsoft.com/aspire/dashboard:17.0.1`): UI em
+    `http://localhost:18888` e OTLP/gRPC em `localhost:4317`, ambos
+    ligados só a `127.0.0.1`. Roda sem login
+    (`ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS`), aceitável apenas em
+    desenvolvimento.
+-   **Bug de desligamento corrigido:** o novo teste que sobe o Worker
+    inteiro expôs uma corrida antiga. Se o host parava enquanto o
+    consumidor ainda subia, a subida falhava no canal fechado e chamava
+    `StopAsync` de novo; os dois fechamentos disputavam o campo
+    `_channel` e um deles via `null`. Agora o `EmailConsumerService`
+    encerra o laço de subida antes de drenar, e o canal é "tomado" com
+    `Interlocked.Exchange`, de modo que só um chamador o fecha.
+-   **Aviso conhecido:** o EF registra o aviso `10102` (`Take` sem
+    `OrderBy`) nos `DELETE TOP (n)` da limpeza de dados (Etapa 8). É
+    intencional: para retenção, a ordem de exclusão não importa.
+
+```bash
+# Subir infraestrutura e painel
+docker compose up -d
+# Aplicar a migration OutboxTraceParent (connection string via User Secrets)
+dotnet ef database update --project src/EmailService.Infrastructure
+# Rodar API (5258) e Worker (5260) em Development e abrir http://localhost:18888
+curl http://localhost:5258/health/ready
+curl http://localhost:5260/health/ready
+```
+
+Resultado do envio em lote local (100 e-mails via Mailpit): um único
+trace por e-mail com 11 spans em dois serviços (`POST api/v1/emails` →
+consultas e `INSERT` na API → `publish SendEmail` → `process
+email.send` → `send email`, com as consultas SQL de cada etapa). O
+intervalo de cerca de 2 s entre a requisição e o `publish` é o polling
+do Dispatcher da Outbox.
+
 ### Etapa 10 --- Produção e escala
 
 Itens:
@@ -1575,13 +1675,15 @@ picos estimados, e os parâmetros calibrados documentados.
 
 ## 12. Próxima atividade
 
-Etapas 1 a 8 concluídas. O MVP (`POST` → Outbox → RabbitMQ → Worker →
+Etapas 1 a 9 concluídas. O MVP (`POST` → Outbox → RabbitMQ → Worker →
 SMTP → `Sent`) resiste a falhas (retry com backoff, recuperação,
-circuit breaker, rate limiting, limpeza de dados) e pode ser operado
-sem acesso ao banco: histórico paginado, cancelamento, retry manual e
-reprocessamento da DLQ.
+circuit breaker, rate limiting, limpeza de dados), pode ser operado
+sem acesso ao banco (histórico paginado, cancelamento, retry manual e
+reprocessamento da DLQ) e é observável: um trace por e-mail da API ao
+envio, métricas de negócio e de backlog, logs correlacionados e health
+checks de liveness e readiness, tudo visível no Aspire Dashboard local.
 
-Próxima: Etapa 9, observabilidade.
+Próxima: Etapa 10, produção e escala.
 
 ------------------------------------------------------------------------
 

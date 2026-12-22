@@ -16,11 +16,12 @@ public class RecoverAbandonedEmailsHandlerTests
 
     private readonly InMemoryStore _store = new();
     private readonly FakeTimeProvider _clock = new(Start);
+    private readonly TestMetrics _metrics = new();
 
     private RecoverAbandonedEmailsHandler Handler() => new(
         _store, _store, _store,
         new RetryBackoff(new RetryOptions { BaseDelay = TimeSpan.FromSeconds(30) }, random: () => 1.0),
-        _clock, NullLogger<RecoverAbandonedEmailsHandler>.Instance);
+        _clock, _metrics.Metrics, NullLogger<RecoverAbandonedEmailsHandler>.Instance);
 
     /// <summary>Simula um Worker que assumiu o e-mail em T0 (lease de 2 min) e morreu.</summary>
     private (Email Email, EmailAttempt Attempt) SeedAbandoned(int maxAttempts = 5, DateTime? startedAt = null)

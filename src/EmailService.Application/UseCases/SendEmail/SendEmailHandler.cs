@@ -1,4 +1,5 @@
 using EmailService.Application.Abstractions.Persistence;
+using EmailService.Application.Diagnostics;
 using EmailService.Application.Exceptions;
 using EmailService.Application.Messaging;
 using EmailService.Domain.Entities;
@@ -15,7 +16,8 @@ public sealed class SendEmailHandler(
     IIdempotencyKeyRepository idempotencyKeys,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider,
-    SendEmailOptions options)
+    SendEmailOptions options,
+    EmailMetrics metrics)
 {
     public async Task<SendEmailResult> HandleAsync(SendEmailCommand command, CancellationToken cancellationToken = default)
     {
@@ -31,8 +33,7 @@ public sealed class SendEmailHandler(
             command.IsHtml, options.MaxAttempts, now);
         emails.Add(email);
 
-        var message = new SendEmailMessage(email.Id, email.CorrelationId, email.CreatedAt);
-        outbox.Add(OutboxMessage.Create(SendEmailMessage.Type, message.ToJson(), occurredAt: now, availableAt: now));
+        outbox.Add(SendEmailMessage.ToOutbox(email, now, availableAt: now));
 
         if (existingKey is null)
         {
@@ -58,6 +59,7 @@ public sealed class SendEmailHandler(
             return await ReplayAsync(winner, requestHash, command.IdempotencyKey, cancellationToken);
         }
 
+        metrics.EmailAccepted();
         return new SendEmailResult(email.Id, email.Status, email.CreatedAt, Replayed: false);
     }
 

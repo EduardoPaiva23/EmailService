@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using EmailService.Application.Abstractions.EmailSending;
 using EmailService.Application.Abstractions.Persistence;
+using EmailService.Application.Diagnostics;
 using EmailService.Application.Exceptions;
 using EmailService.Application.Messaging;
 using EmailService.Domain.Entities;
@@ -56,6 +58,7 @@ public sealed class ProcessEmailHandler(
     RetryBackoff backoff,
     TimeProvider timeProvider,
     EmailProcessingOptions options,
+    EmailMetrics metrics,
     ILogger<ProcessEmailHandler> logger)
 {
     public async Task<ProcessEmailOutcome> HandleAsync(Guid emailId, CancellationToken cancellationToken = default)
@@ -100,6 +103,13 @@ public sealed class ProcessEmailHandler(
             return ProcessEmailOutcome.Skipped;
         }
 
+        // Métricas só depois da gravação: o que foi medido é o que ficou no banco.
+        metrics.SendAttempted(result.Status, finishedAt - now);
+        if (outcome is ProcessEmailOutcome.Sent or ProcessEmailOutcome.Failed)
+            metrics.EmailCompleted(email.Status, email.Attempts);
+        else if (outcome == ProcessEmailOutcome.RetryScheduled)
+            metrics.RetryScheduled();
+
         logger.LogInformation("E-mail {EmailId}: {Outcome} (tentativa {Attempt}, {DurationMs} ms).",
             email.Id, outcome, attempt.AttemptNumber, attempt.DurationMs);
         return outcome;
@@ -140,6 +150,7 @@ public sealed class ProcessEmailHandler(
         if (!await TrySaveAsync("adiar", email.Id, cancellationToken))
             return ProcessEmailOutcome.Skipped;
 
+        metrics.Postponed();
         logger.LogInformation("E-mail {EmailId} adiado para {NextAttemptAt:O}: provedor indisponível.",
             email.Id, nextAttemptAt);
         return ProcessEmailOutcome.Postponed;
@@ -163,17 +174,30 @@ public sealed class ProcessEmailHandler(
 
     private async Task<EmailSendResult> SendAsync(Email email, CancellationToken cancellationToken)
     {
+        // Span da chamada ao provedor (Client: sai do processo). No trace, mostra
+        // quanto do processamento foi o SMTP e quanto foi o banco.
+        using var activity = EmailServiceDiagnostics.ActivitySource.StartActivity("send email", ActivityKind.Client);
+        activity?.SetTag(EmailServiceDiagnostics.Tags.EmailId, email.Id);
+        activity?.SetTag("emailservice.attempt", email.Attempts + 1);
+
+        EmailSendResult result;
         try
         {
-            return await sender.SendAsync(
+            result = await sender.SendAsync(
                 new EmailMessage(email.Id, email.Recipient, email.Subject, email.Body, email.IsHtml), cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Erro inesperado: não se sabe se o provedor aceitou, então o resultado é ambíguo.
             logger.LogError(ex, "Erro inesperado ao enviar o e-mail {EmailId}.", email.Id);
-            return new EmailSendResult(EmailSendStatus.Ambiguous, Error: ex.Message);
+            activity?.AddException(ex);
+            result = new EmailSendResult(EmailSendStatus.Ambiguous, Error: ex.Message);
         }
+
+        activity?.SetTag(EmailServiceDiagnostics.Tags.Outcome, result.Status.ToString());
+        if (result.Status != EmailSendStatus.Success)
+            activity?.SetStatus(ActivityStatusCode.Error, result.Error);
+        return result;
     }
 
     private static AttemptOutcome ToAttemptOutcome(EmailSendStatus status) => status switch

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using EmailService.Application.Diagnostics;
 using EmailService.Domain.Entities;
 
 namespace EmailService.Application.Messaging;
@@ -26,5 +27,8 @@ public sealed record SendEmailMessage(Guid EmailId, Guid CorrelationId, DateTime
             Type,
             new SendEmailMessage(email.Id, email.CorrelationId, now).ToJson(),
             occurredAt: now,
-            availableAt: availableAt);
+            availableAt: availableAt,
+            // Quem grava o evento (API, Worker) está dentro de um trace; o
+            // contexto vai junto para o trace continuar na publicação e no envio.
+            traceParent: EmailServiceDiagnostics.CurrentTraceParent());
 }

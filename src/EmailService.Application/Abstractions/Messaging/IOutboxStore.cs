@@ -2,6 +2,8 @@ using EmailService.Domain.Entities;
 
 namespace EmailService.Application.Abstractions.Messaging;
 
+public sealed record OutboxBacklog(int Pending, DateTime? OldestAvailableAt);
+
 /// <summary>
 /// Operações do Outbox Dispatcher sobre a tabela OutboxMessages. Cada método
 /// é atômico e gravado imediatamente; não participa da IUnitOfWork.
@@ -27,4 +29,11 @@ public interface IOutboxStore
     /// lease, para que o evento seja tentado de novo na próxima varredura.
     /// </summary>
     Task MarkFailedAsync(Guid id, string lockedBy, string error, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Eventos disponíveis (<c>AvailableAt &lt;= now</c>) e não publicados: quantos são e
+    /// o <c>AvailableAt</c> mais antigo. Eventos agendados para o futuro (retries)
+    /// não contam: estão esperando de propósito.
+    /// </summary>
+    Task<OutboxBacklog> GetBacklogAsync(DateTime now, CancellationToken cancellationToken);
 }

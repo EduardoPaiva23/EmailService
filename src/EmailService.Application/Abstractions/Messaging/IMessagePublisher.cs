@@ -5,7 +5,8 @@ namespace EmailService.Application.Abstractions.Messaging;
 /// <param name="Type">Tipo do evento (ex.: SendEmail).</param>
 /// <param name="Payload">JSON do evento.</param>
 /// <param name="CorrelationId">Propagado nos headers, para rastrear a requisição de ponta a ponta.</param>
-public sealed record OutgoingMessage(Guid MessageId, string Type, string Payload, Guid? CorrelationId);
+/// <param name="TraceParent">Contexto W3C a propagar no cabeçalho <c>traceparent</c> da mensagem.</param>
+public sealed record OutgoingMessage(Guid MessageId, string Type, string Payload, Guid? CorrelationId, string? TraceParent = null);
 
 public interface IMessagePublisher
 {

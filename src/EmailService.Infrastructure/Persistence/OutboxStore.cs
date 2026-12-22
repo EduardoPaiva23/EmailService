@@ -44,6 +44,19 @@ internal sealed class OutboxStore(AppDbContext db) : IOutboxStore
         return rows == 1;
     }
 
+    // Uma ida ao banco (GROUP BY constante), usando o índice filtrado
+    // IX_OutboxMessages_AvailableAt (PublishedAt IS NULL).
+    public async Task<OutboxBacklog> GetBacklogAsync(DateTime now, CancellationToken cancellationToken)
+    {
+        var result = await db.OutboxMessages
+            .Where(o => o.PublishedAt == null && o.AvailableAt <= now)
+            .GroupBy(_ => 1)
+            .Select(g => new { Count = g.Count(), Oldest = g.Min(o => (DateTime?)o.AvailableAt) })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return result is null ? new OutboxBacklog(0, null) : new OutboxBacklog(result.Count, result.Oldest);
+    }
+
     public Task MarkFailedAsync(Guid id, string lockedBy, string error, CancellationToken cancellationToken) =>
         db.OutboxMessages
             .Where(o => o.Id == id && o.LockedBy == lockedBy && o.PublishedAt == null)

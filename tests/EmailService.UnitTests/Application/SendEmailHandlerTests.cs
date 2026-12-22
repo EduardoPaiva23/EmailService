@@ -8,7 +8,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace EmailService.UnitTests.Application;
 
-public class SendEmailHandlerTests
+public partial class SendEmailHandlerTests
 {
     private static readonly DateTimeOffset Start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly SendEmailOptions Options = new() { MaxAttempts = 3, IdempotencyKeyTtl = TimeSpan.FromHours(24) };
@@ -16,8 +16,9 @@ public class SendEmailHandlerTests
     private readonly InMemoryStore _store = new();
     private readonly FakeTimeProvider _clock = new(Start);
     private readonly Guid _clientId = Guid.NewGuid();
+    private readonly TestMetrics _metrics = new();
 
-    private SendEmailHandler Handler() => new(_store, _store, _store, _store, _clock, Options);
+    private SendEmailHandler Handler() => new(_store, _store, _store, _store, _clock, Options, _metrics.Metrics);
 
     private SendEmailCommand Command(string key = "req-1", string subject = "Assunto") =>
         new(_clientId, key, Guid.NewGuid(), "destino@example.com", subject, "<p>Olá</p>", true);
