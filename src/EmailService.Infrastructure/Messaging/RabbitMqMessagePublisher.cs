@@ -29,8 +29,14 @@ public sealed class RabbitMqMessagePublisher(RabbitMqConnectionProvider connecti
             Type = message.Type,
             ContentType = "application/json",
             CorrelationId = message.CorrelationId?.ToString(),
-            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            Headers = new Dictionary<string, object?>
+            {
+                [MessageHeaders.PublishedAtMs] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            }
         };
+        if (message.TraceParent is not null)
+            properties.Headers[MessageHeaders.TraceParent] = message.TraceParent;
 
         await _lock.WaitAsync(cancellationToken);
         try

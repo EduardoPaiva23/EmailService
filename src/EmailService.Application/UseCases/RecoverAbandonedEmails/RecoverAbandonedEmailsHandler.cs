@@ -1,4 +1,5 @@
 using EmailService.Application.Abstractions.Persistence;
+using EmailService.Application.Diagnostics;
 using EmailService.Application.Exceptions;
 using EmailService.Application.Messaging;
 using EmailService.Application.UseCases.ProcessEmail;
@@ -30,6 +31,7 @@ public sealed class RecoverAbandonedEmailsHandler(
     IUnitOfWork unitOfWork,
     RetryBackoff backoff,
     TimeProvider timeProvider,
+    EmailMetrics metrics,
     ILogger<RecoverAbandonedEmailsHandler> logger)
 {
     private const string AbandonedError =
@@ -76,6 +78,12 @@ public sealed class RecoverAbandonedEmailsHandler(
             logger.LogInformation("E-mail {EmailId} alterado durante a recuperação; ignorado.", emailId);
             return false;
         }
+
+        metrics.SendAbandoned();
+        if (email.Status == EmailStatus.Failed)
+            metrics.EmailCompleted(email.Status, email.Attempts);
+        else
+            metrics.RetryScheduled();
 
         logger.LogWarning("E-mail {EmailId} recuperado de Processing abandonado: {Status} (tentativa {Attempt}).",
             emailId, email.Status, email.Attempts);

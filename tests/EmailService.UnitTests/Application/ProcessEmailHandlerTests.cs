@@ -10,7 +10,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace EmailService.UnitTests.Application;
 
-public class ProcessEmailHandlerTests
+public partial class ProcessEmailHandlerTests
 {
     private static readonly DateTimeOffset Start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly DateTime Now = Start.UtcDateTime;
@@ -24,12 +24,13 @@ public class ProcessEmailHandlerTests
     private readonly FakeTimeProvider _clock = new(Start);
     private readonly ScriptedSender _sender = new();
     private readonly ScriptedAvailability _availability = new();
+    private readonly TestMetrics _metrics = new();
     private RetryOptions _retry = new() { BaseDelay = TimeSpan.FromSeconds(30), MaxDelay = TimeSpan.FromMinutes(5) };
 
     // Jitter fixo em 1.0: o atraso é o valor cheio, e os testes ficam determinísticos.
     private ProcessEmailHandler Handler() => new(
         _store, _store, _store, _sender, _availability, new RetryBackoff(_retry, random: () => 1.0),
-        _clock, Options, NullLogger<ProcessEmailHandler>.Instance);
+        _clock, Options, _metrics.Metrics, NullLogger<ProcessEmailHandler>.Instance);
 
     private Email SeedPending(int maxAttempts = 5)
     {

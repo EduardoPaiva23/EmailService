@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using EmailService.Application.Abstractions.Messaging;
+using EmailService.Application.Diagnostics;
 using EmailService.Domain.Entities;
 using Microsoft.Extensions.Logging;
 
@@ -88,14 +90,29 @@ public sealed class OutboxDispatcher(
 
     private async Task<bool> TryPublishAsync(OutboxMessage message, CancellationToken cancellationToken)
     {
+        // Span "publish", filho do contexto gravado com o evento (a requisição
+        // da API ou o processamento que agendou o retry), e não da varredura
+        // do Dispatcher: assim o trace de cada e-mail fica contínuo.
+        using var activity = EmailServiceDiagnostics.ActivitySource.StartActivity(
+            $"publish {message.Type}",
+            ActivityKind.Producer,
+            EmailServiceDiagnostics.ParseTraceParent(message.TraceParent));
+        activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingSystem, "rabbitmq");
+        activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingOperation, "send");
+        activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingMessageId, message.Id);
+
         try
         {
+            // O consumidor continua a partir deste span. Sem coleta de traces
+            // (activity nula), repassa o contexto original para não perdê-lo.
             await publisher.PublishAsync(
-                new OutgoingMessage(message.Id, message.Type, message.Payload, ReadCorrelationId(message.Payload)),
+                new OutgoingMessage(message.Id, message.Type, message.Payload, ReadCorrelationId(message.Payload),
+                    activity?.Id ?? message.TraceParent),
                 cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             // Segue para o próximo: o evento volta a ficar disponível na próxima varredura.
             logger.LogWarning(ex, "Falha ao publicar o evento {OutboxMessageId} ({Type}).", message.Id, message.Type);
             await store.MarkFailedAsync(message.Id, options.InstanceId, ex.Message, cancellationToken);

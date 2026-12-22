@@ -19,9 +19,17 @@ public sealed class OutboxMessage
     public DateTime? LockedUntil { get; private set; }
     public string? LockedBy { get; private set; }
 
+    /// <summary>
+    /// Contexto W3C (traceparent) de quem criou o evento. A Outbox separa o
+    /// momento da gravação do momento da publicação; guardar o contexto aqui
+    /// permite que o trace continue do outro lado (Dispatcher e consumidor).
+    /// </summary>
+    public string? TraceParent { get; private set; }
+
     private OutboxMessage() { } // EF Core
 
-    public static OutboxMessage Create(string type, string payload, DateTime occurredAt, DateTime availableAt)
+    public static OutboxMessage Create(
+        string type, string payload, DateTime occurredAt, DateTime availableAt, string? traceParent = null)
     {
         if (string.IsNullOrWhiteSpace(type))
             throw new DomainException("'type' é obrigatório.");
@@ -36,7 +44,8 @@ public sealed class OutboxMessage
             Type = type,
             Payload = payload,
             OccurredAt = occurredAt,
-            AvailableAt = availableAt
+            AvailableAt = availableAt,
+            TraceParent = traceParent
         };
     }
 }

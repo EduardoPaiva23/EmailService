@@ -3,20 +3,27 @@ using EmailService.API.Authentication;
 using EmailService.API.Errors;
 using EmailService.API.Middleware;
 using EmailService.Application;
+using EmailService.Application.Diagnostics;
 using EmailService.Application.UseCases.SendEmail;
 using EmailService.Infrastructure;
+using EmailService.Infrastructure.Health;
 using EmailService.Infrastructure.Persistence;
+using EmailService.ServiceDefaults;
 using Microsoft.AspNetCore.Authentication;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddSerilog((services, logger) => logger
-    .ReadFrom.Configuration(builder.Configuration)
-    .ReadFrom.Services(services)
-    .Enrich.FromLogContext()
-    .WriteTo.Console(outputTemplate:
-        "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}"));
+// Logs (Serilog), traces e métricas (OpenTelemetry) e o check de liveness.
+builder.AddServiceDefaults(
+    serviceName: "EmailService.API",
+    activitySources: [EmailServiceDiagnostics.SourceName],
+    meters: [EmailMetrics.MeterName]);
+
+// Readiness da API: só o SQL Server. O RabbitMQ fica de fora de propósito:
+// com o broker fora, a API continua aceitando e-mails (eles esperam na
+// Outbox). Esse é o motivo de existir a Outbox.
+builder.Services.AddHealthChecks().AddSqlServerCheck(ServiceDefaultsExtensions.ReadyTag);
 
 // Registrado antes de AddApplication, que só usa o padrão se nada foi configurado.
 builder.Services.AddSingleton(
@@ -61,5 +68,6 @@ app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapDefaultEndpoints();
 
 app.Run();

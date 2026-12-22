@@ -1,4 +1,5 @@
-<Project Sdk="Microsoft.NET.Sdk.Worker">
+<!-- SDK Web: o Worker expõe /health/live e /health/ready (Etapa 9). -->
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -7,17 +8,10 @@
     <UserSecretsId>dotnet-EmailService.Worker-b3f26450-c9ae-4fa8-ad61-7b48fc3af778</UserSecretsId>
   </PropertyGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
-    <!-- Dependência indireta do Serilog 11; 11.0.0 tem CVE-2026-128145 e CVE-2026-136570 (DoS). -->
-    <PackageReference Include="System.Text.Json" Version="11.0.1" />
-    <PackageReference Include="Serilog.Extensions.Hosting" Version="11.0.0" />
-    <PackageReference Include="Serilog.Settings.Configuration" Version="11.0.0" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
-  </ItemGroup>
-
+  <!-- Serilog e OpenTelemetry vêm do EmailService.ServiceDefaults. -->
   <ItemGroup>
     <ProjectReference Include="..\EmailService.Application\EmailService.Application.csproj" />
     <ProjectReference Include="..\EmailService.Infrastructure\EmailService.Infrastructure.csproj" />
+    <ProjectReference Include="..\EmailService.ServiceDefaults\EmailService.ServiceDefaults.csproj" />
   </ItemGroup>
 </Project>

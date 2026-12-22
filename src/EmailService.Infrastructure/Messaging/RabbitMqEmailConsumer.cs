@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text.Json;
+using EmailService.Application.Diagnostics;
 using EmailService.Application.Messaging;
 using EmailService.Application.UseCases.ProcessEmail;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,6 +23,8 @@ public sealed class RabbitMqEmailConsumer(
     RabbitMqConnectionProvider connectionProvider,
     RabbitMqOptions options,
     IServiceScopeFactory scopeFactory,
+    EmailMetrics metrics,
+    TimeProvider timeProvider,
     ILogger<RabbitMqEmailConsumer> logger) : IAsyncDisposable
 {
     // Cancelado só se o desligamento estourar o prazo: aí os envios em andamento são abortados.
@@ -37,22 +41,23 @@ public sealed class RabbitMqEmailConsumer(
 
         // Canal próprio do consumidor (sem publisher confirms). A concorrência de
         // dispatch define quantos ReceivedAsync rodam em paralelo neste canal.
-        _channel = await connection.CreateChannelAsync(
+        var channel = await connection.CreateChannelAsync(
             new CreateChannelOptions(
                 publisherConfirmationsEnabled: false,
                 publisherConfirmationTrackingEnabled: false,
                 consumerDispatchConcurrency: options.ConsumerConcurrency),
             cancellationToken);
+        _channel = channel; // publicado já aqui para que uma falha na subida possa fechá-lo
 
-        await RabbitMqTopology.DeclareAsync(_channel, options.DeliveryLimit, cancellationToken);
+        await RabbitMqTopology.DeclareAsync(channel, options.DeliveryLimit, cancellationToken);
 
         // Prefetch: no máximo N mensagens entregues e ainda sem ACK neste consumidor.
-        await _channel.BasicQosAsync(prefetchSize: 0, prefetchCount: options.PrefetchCount, global: false,
+        await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: options.PrefetchCount, global: false,
             cancellationToken);
 
-        var consumer = new AsyncEventingBasicConsumer(_channel);
+        var consumer = new AsyncEventingBasicConsumer(channel);
         consumer.ReceivedAsync += OnReceivedAsync;
-        _consumerTag = await _channel.BasicConsumeAsync(RabbitMqTopology.SendQueue, autoAck: false, consumer,
+        _consumerTag = await channel.BasicConsumeAsync(RabbitMqTopology.SendQueue, autoAck: false, consumer,
             cancellationToken);
 
         logger.LogInformation(
@@ -68,13 +73,14 @@ public sealed class RabbitMqEmailConsumer(
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         _stopping = true;
-        if (_channel is null)
+        var channel = _channel; // cópia local: outro desligamento pode zerar o campo
+        if (channel is null)
             return;
 
         try
         {
-            if (_channel.IsOpen && _consumerTag is not null)
-                await _channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
+            if (channel.IsOpen && _consumerTag is not null)
+                await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
 
             while (Volatile.Read(ref _inFlight) > 0)
                 await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken);
@@ -104,7 +110,23 @@ public sealed class RabbitMqEmailConsumer(
             if (_stopping)
                 return;
 
+            var headers = delivery.BasicProperties.Headers;
+            RecordQueueWait(headers);
+
+            // Retoma o trace de quem publicou (cabeçalho traceparent). Tudo o que
+            // acontecer daqui em diante (banco, envio SMTP, logs) fica dentro
+            // deste span, ligado ao trace iniciado na requisição da API.
+            using var activity = EmailServiceDiagnostics.ActivitySource.StartActivity(
+                $"process {RabbitMqTopology.SendQueue}",
+                ActivityKind.Consumer,
+                EmailServiceDiagnostics.ParseTraceParent(MessageHeaders.ReadString(headers, MessageHeaders.TraceParent)));
+            activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingSystem, "rabbitmq");
+            activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingOperation, "process");
+            activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingDestination, RabbitMqTopology.SendQueue);
+            activity?.SetTag(EmailServiceDiagnostics.Tags.MessagingMessageId, delivery.BasicProperties.MessageId);
+
             var message = TryDeserialize(delivery.Body.Span);
+            activity?.SetTag(EmailServiceDiagnostics.Tags.EmailId, message?.EmailId);
             var correlationId = delivery.BasicProperties.CorrelationId ?? message?.CorrelationId.ToString();
 
             // Propriedades do escopo entram em todos os logs desta mensagem,
@@ -118,6 +140,7 @@ public sealed class RabbitMqEmailConsumer(
 
             if (message is null || message.EmailId == Guid.Empty)
             {
+                activity?.SetStatus(ActivityStatusCode.Error, "Mensagem inválida");
                 logger.LogWarning("Mensagem {MessageId} inválida; enviada para a DLQ.",
                     delivery.BasicProperties.MessageId);
                 await TryAsync(() => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false));
@@ -148,6 +171,9 @@ public sealed class RabbitMqEmailConsumer(
         }
         catch (Exception ex)
         {
+            Activity.Current?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            Activity.Current?.AddException(ex);
+
             // Falha de infraestrutura (banco, rede). Devolve para a fila; após
             // x-delivery-limit entregas, o broker manda para a DLQ. A espera antes
             // do Nack evita gastar as entregas em segundos enquanto o banco volta.
@@ -165,10 +191,23 @@ public sealed class RabbitMqEmailConsumer(
             return;
         }
 
+        Activity.Current?.SetTag(EmailServiceDiagnostics.Tags.Outcome, outcome.ToString());
+
         if (outcome == ProcessEmailOutcome.NotFound)
             await TryAsync(() => channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false));
         else
             await TryAsync(() => channel.BasicAckAsync(delivery.DeliveryTag, multiple: false));
+    }
+
+    /// <summary>
+    /// Espera na fila = entrega - publicação. Mensagens sem o cabeçalho (ex.:
+    /// publicadas por outra ferramenta) não entram na métrica. Os relógios
+    /// do publicador e do consumidor precisam estar sincronizados (NTP).
+    /// </summary>
+    private void RecordQueueWait(IDictionary<string, object?>? headers)
+    {
+        if (MessageHeaders.ReadLong(headers, MessageHeaders.PublishedAtMs) is { } publishedAtMs)
+            metrics.QueueWait(timeProvider.GetUtcNow() - DateTimeOffset.FromUnixTimeMilliseconds(publishedAtMs));
     }
 
     private static SendEmailMessage? TryDeserialize(ReadOnlySpan<byte> body)
@@ -201,19 +240,22 @@ public sealed class RabbitMqEmailConsumer(
 
     private async Task CloseChannelAsync()
     {
-        if (_channel is null)
+        // Interlocked.Exchange: só quem "pega" o canal o fecha. Sem isso, dois
+        // desligamentos concorrentes (host + falha na subida) disputavam o campo
+        // e um deles via null no meio do caminho.
+        var channel = Interlocked.Exchange(ref _channel, null);
+        if (channel is null)
             return;
         try
         {
-            if (_channel.IsOpen)
-                await _channel.CloseAsync();
+            if (channel.IsOpen)
+                await channel.CloseAsync();
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Falha ao fechar o canal do consumidor.");
         }
-        await _channel.DisposeAsync();
-        _channel = null;
+        await channel.DisposeAsync();
     }
 
     public async ValueTask DisposeAsync()

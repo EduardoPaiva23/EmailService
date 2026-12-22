@@ -50,6 +50,7 @@ public static class DependencyInjection
 
         services.AddSingleton<RabbitMqEmailConsumer>();
         services.AddScoped<IDeadLetterQueue, RabbitMqDeadLetterQueue>();
+        services.AddSingleton<RabbitMqQueueInspector>();
 
         AddEmailSending(services, configuration);
         return services;

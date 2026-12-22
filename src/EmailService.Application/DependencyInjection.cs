@@ -1,4 +1,5 @@
 using EmailService.Application.Abstractions.EmailSending;
+using EmailService.Application.Diagnostics;
 using EmailService.Application.Messaging;
 using EmailService.Application.Security;
 using EmailService.Application.UseCases.DataRetention;
@@ -21,6 +22,10 @@ public static class DependencyInjection
     {
         // Relógio injetável: os testes podem substituí-lo por um FakeTimeProvider.
         services.TryAddSingleton(TimeProvider.System);
+
+        // Métricas: IMeterFactory (AddMetrics é idempotente; os hosts já o registram).
+        services.AddMetrics();
+        services.TryAddSingleton<EmailMetrics>();
 
         services.TryAddSingleton(new SendEmailOptions());
         services.AddScoped<SendEmailHandler>();

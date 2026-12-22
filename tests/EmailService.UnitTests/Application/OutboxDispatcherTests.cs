@@ -6,7 +6,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace EmailService.UnitTests.Application;
 
-public class OutboxDispatcherTests
+public partial class OutboxDispatcherTests
 {
     private static readonly DateTimeOffset Start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly OutboxDispatcherOptions Options = new()
@@ -184,6 +184,9 @@ public class OutboxDispatcherTests
             MarkedFailed.Add((id, lockedBy, error));
             return Task.CompletedTask;
         }
+
+        public Task<OutboxBacklog> GetBacklogAsync(DateTime now, CancellationToken ct) =>
+            Task.FromResult(new OutboxBacklog(0, null));
     }
 
     private sealed class FakePublisher : IMessagePublisher

@@ -70,6 +70,8 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(o => o.Payload).IsRequired(); // nvarchar(max)
         builder.Property(o => o.LastError);
         builder.Property(o => o.LockedBy).HasMaxLength(100);
+        // traceparent W3C: "00-" + 32 hex + "-" + 16 hex + "-" + 2 hex = 55 caracteres.
+        builder.Property(o => o.TraceParent).HasMaxLength(55).IsUnicode(false);
 
         // Busca do Dispatcher: apenas eventos pendentes.
         builder.HasIndex(o => o.AvailableAt)

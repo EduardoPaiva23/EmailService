@@ -42,7 +42,7 @@ public sealed class RabbitMqDeadLetterQueue(RabbitMqConnectionProvider connectio
             properties.MessageId,
             properties.Type,
             Encoding.UTF8.GetString(result.Body.Span),
-            ReadHeader(properties.Headers, "x-first-death-reason") ?? ReadHeader(properties.Headers, OriginalReasonHeader));
+            MessageHeaders.ReadString(properties.Headers, "x-first-death-reason") ?? MessageHeaders.ReadString(properties.Headers, OriginalReasonHeader));
 
         // O corpo e as propriedades ficam guardados para republicar sem perda.
         _received[result.DeliveryTag] = (properties, result.Body.ToArray());
@@ -62,8 +62,15 @@ public sealed class RabbitMqDeadLetterQueue(RabbitMqConnectionProvider connectio
             Type = original.Type,
             ContentType = original.ContentType,
             CorrelationId = original.CorrelationId,
-            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            Headers = new Dictionary<string, object?>
+            {
+                [MessageHeaders.PublishedAtMs] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            }
         };
+        // O trace do e-mail continua depois do reprocessamento.
+        if (MessageHeaders.ReadString(original.Headers, MessageHeaders.TraceParent) is { } traceParent)
+            properties.Headers[MessageHeaders.TraceParent] = traceParent;
 
         var channel = await GetChannelAsync(cancellationToken);
         await channel.BasicPublishAsync(
@@ -119,16 +126,6 @@ public sealed class RabbitMqDeadLetterQueue(RabbitMqConnectionProvider connectio
         _channel = channel;
         return channel;
     }
-
-    private static string? ReadHeader(IDictionary<string, object?>? headers, string name) =>
-        headers?.TryGetValue(name, out var value) == true
-            ? value switch
-            {
-                byte[] bytes => Encoding.UTF8.GetString(bytes),
-                string text => text,
-                _ => value?.ToString()
-            }
-            : null;
 
     public async ValueTask DisposeAsync()
     {

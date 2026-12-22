@@ -37,8 +37,12 @@ public sealed class EmailConsumerService(
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        // O token do host expira no fim do prazo de desligamento (HostOptions.ShutdownTimeout).
-        await consumer.StopAsync(cancellationToken);
+        // 1) Primeiro encerra o laço de subida (ExecuteAsync): se o host for desligado
+        //    enquanto StartAsync ainda está em andamento, isso evita que a subida e o
+        //    desligamento mexam no canal ao mesmo tempo.
         await base.StopAsync(cancellationToken);
+        // 2) Depois drena as mensagens em andamento e fecha o canal. O token do host
+        //    expira no fim do prazo de desligamento (HostOptions.ShutdownTimeout).
+        await consumer.StopAsync(cancellationToken);
     }
 }

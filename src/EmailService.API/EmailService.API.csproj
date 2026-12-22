@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\EmailService.Application\EmailService.Application.csproj" />
     <ProjectReference Include="..\EmailService.Infrastructure\EmailService.Infrastructure.csproj" />
+    <ProjectReference Include="..\EmailService.ServiceDefaults\EmailService.ServiceDefaults.csproj" />
   </ItemGroup>
 
 </Project>
